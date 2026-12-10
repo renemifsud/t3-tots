@@ -13,7 +13,7 @@ A skill's dest is relative to the agent's skills folder (see `t3ctl skills`).
 import hashlib, json, pathlib, subprocess, sys
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
-REPO = "Deepusleepy/t3-tots"
+REPO = "renemifsud/t3-tots"
 ALL = ["macos", "linux", "windows", "box"]
 TOOLS = [  # repo path, installed path, targets, purpose
     ("tools/t3q.py", "t3q.py", ALL, "read-only T3 database queries"),
