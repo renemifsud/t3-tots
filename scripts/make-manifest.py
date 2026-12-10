@@ -22,6 +22,7 @@ TOOLS = [  # repo path, installed path, targets, purpose
     ("tools/windows/t3ctl.cmd", "t3ctl.cmd", ["windows", "box"], "Windows wrapper for t3ctl"),
     ("tools/t3listen", "t3listen", ALL, "pushes T3 questions (open and close) and thread finish, fail and cancel events to your webhook (Node 22+, optional)"),
     ("tools/windows/t3listen.cmd", "t3listen.cmd", ["windows", "box"], "Windows wrapper for t3listen"),
+    ("tools/t3say", "t3say", ["macos", "linux", "box"], "sends one message from a T3 thread to an allowed t3listen bot, through the running listener (optional)"),
     ("tools/export.js", "export.js", ALL, "redacted project export"),
     ("tools/survey.js", "survey.js", ALL, "thread activity survey"),
     ("tools/t3ui", "t3ui", ["macos", "box"], "macOS UI fallback"),

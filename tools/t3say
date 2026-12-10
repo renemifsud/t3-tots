@@ -1,0 +1,45 @@
+#!/usr/bin/env node
+// t3say - send one message from a T3 thread to one t3listen bot:  t3say --bot <name> 'text'   (or the text on stdin)
+// It reads no listen.json, no token and no webhook. It writes one JSON line to say.sock, the socket of the t3listen running
+// from the same folder, and prints that listener's answer. The listener checks "say" in listen.json (which projects may
+// message which bot), the size and rate limits, and does the POST. The thread id comes from T3CODE_THREAD_ID, which
+// T3 Code sets for the agents it runs. Needs Node 18+.
+"use strict";
+const net = require("net"), path = require("path"), fs = require("fs");
+const USAGE = `t3say --bot <name> [--dir <tools folder>] 'message'      (or the message on stdin)
+  Sends one message from this T3 thread to a t3listen bot, through the running listener.
+  Which projects may message which bot: t3listen say. Exit 0 = sent, 1 = refused or not sent, 2 = usage.`;
+const argv = process.argv.slice(2);
+const die = (code, msg, exit = 1) => { console.error(`${code}: ${msg}`); process.exit(exit); };
+const opt = (f) => { const i = argv.indexOf(f); if (i < 0) return undefined; const v = argv[i + 1]; argv.splice(i, 2); return v; };
+
+if (!argv.length || argv.includes("-h") || argv.includes("--help") || argv[0] === "help") { console.log(USAGE); process.exit(argv.length ? 0 : 2); }
+const bot = opt("--bot"), dir = opt("--dir") || process.env.T3SAY_DIR || __dirname;
+if (!bot || bot.startsWith("--")) die("USAGE", "say which bot: --bot <name>", 2);
+const odd = argv.find((a) => a.startsWith("--")); if (odd) die("USAGE", `unknown option ${odd.slice(0, 40)}`, 2);
+const threadId = process.env.T3CODE_THREAD_ID || "";
+if (!threadId) die("NO_THREAD", "T3CODE_THREAD_ID is not set; t3say works only inside a T3 thread");
+
+async function readText() {
+  if (argv.length) return argv.join(" ");
+  if (process.stdin.isTTY) die("USAGE", "give the message as an argument or on stdin", 2);
+  let s = ""; for await (const c of process.stdin) { s += c; if (s.length > 64 * 1024) die("TOO_LONG", "the message is longer than 64 KB"); }
+  return s.replace(/\r?\n$/, "");
+}
+
+(async () => {
+  const text = await readText(), sock = path.join(dir, "say.sock");
+  if (process.platform === "win32") die("LISTENER_OFF", "t3say isn't available on Windows yet");
+  if (!fs.existsSync(sock)) die("LISTENER_OFF", `no say.sock in ${dir}: t3listen isn't running from that folder, or it is older than t3say`);
+  const out = await new Promise((resolve) => {
+    let buf = ""; const c = net.connect(sock);
+    c.setTimeout(35000, () => { c.destroy(); resolve({ ok: false, code: "TIMEOUT", message: "the listener didn't answer in 35 s; the message may or may not have gone" }); });
+    c.on("connect", () => c.write(JSON.stringify({ bot, text, threadId }) + "\n"));
+    c.on("data", (d) => (buf += d));
+    c.on("end", () => { try { resolve(JSON.parse(buf)); } catch { resolve({ ok: false, code: "BAD_REPLY", message: "the listener gave no clear answer" }); } });
+    c.on("error", (x) => resolve({ ok: false, code: "LISTENER_OFF", message: `can't reach the listener (${x.code || x.message})` }));
+  });
+  // the answer holds only a code, plain words, an HTTP status and an event id
+  if (out.ok) { console.log(`OK: ${out.message}${out.eventId ? ` [${out.eventId}]` : ""}`); process.exit(0); }
+  die(String(out.code || "NOT_SENT"), String(out.message || "not sent"));
+})();

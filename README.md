@@ -23,6 +23,7 @@ Start with [t3-getting-started](skills/t3-getting-started/SKILL.md). Install and
 | `t3q.py` | all | Read-only T3 DB queries. No token. |
 | `t3ctl` | all | Local API client and `skills` installer. `node t3ctl` prints usage. |
 | `t3listen` | all | Optional. Pushes questions and run ends to your webhook. |
+| `t3say` | macOS, Linux | Optional. Lets a thread send one message to an allowed bot, through `t3listen`. |
 | `thread-match.js` | all | Shared thread lookup used by `t3ctl` and `t3listen`. Not run on its own. |
 | `export.js`, `survey.js` | all | Redacted export and activity survey. |
 | `t3ui` + `ui-*.applescript` | macOS | UI fallback if the local API is down (needs Accessibility). |
@@ -177,6 +178,33 @@ node t3listen bot remove site
 - A question's close goes to the bots its opening went to. Events carry `projectId` next to `project`.
 - In `listen.json` this is `"main": { "skip": [...] }` and `"bots": { "<name>": { "url", "headers", "only": [...], "skip": [...] } }`. Each rule is `{ "projects": [{ "id", "title" }], "events": [...] }` with either part optional. A bot gets an event unless it has `only` rules and none matches, or a `skip` rule matches.
 
+### Messages from threads: t3say (optional, macOS and Linux)
+
+An agent in a T3 thread can send one message on purpose to a bot, for example to report a result or ask for a next step:
+
+```sh
+node ~/t3-tots/t3say --bot site 'The migration is done; please check the dashboard.'
+echo 'longer text' | node ~/t3-tots/t3say --bot site
+```
+
+The thread never sees the bot's webhook URL or key. `t3say` reads no `listen.json` and no token: it writes one line to `say.sock`, a private socket (mode 0600) of the `t3listen` running from the same folder. The listener checks the request and does the POST. `t3say` prints `OK: sent to "site" (HTTP 200) [<eventId>]`, or `CODE: plain words`.
+
+Nobody may send until you allow it. Allow it per project and bot, in the tools folder:
+
+```sh
+node t3listen say allow site --project "my-site"    # threads in my-site may message the bot "site" ("main" is the main bot)
+node t3listen say                                   # who may message whom, and the limits
+node t3listen say deny site --project "my-site"     # take it back
+```
+
+- The listener asks T3 for the thread (`T3CODE_THREAD_ID`, which T3 Code sets for its agents). The title and project in the event come from T3, not from the caller. By default only a thread with a run in progress may send.
+- Limits: 2000 characters; 3 messages a minute and 20 an hour from one thread; 10 a minute from the computer. A refused or failed POST still counts, and it is not tried again.
+- The event: `event` `thread.message`, `kind` `message`, `machine`, `threadId`, `title`, `project`, `projectId`, `bot`, `message` (the text, redacted like every event), `text` (a ready chat line), `sentAt`, `eventId`. It skips subscriptions and filters: it goes to the one bot named.
+- Errors: `USAGE`, `NO_THREAD`, `BAD_BOT`, `EMPTY`, `TOO_LONG`, `NO_SUCH_BOT`, `NOT_RUNNING`, `NOT_ALLOWED`, `RATE_LIMITED`, `LISTENER_OFF`, `T3_NOT_REACHABLE`, `WEBHOOK_REJECTED` (the HTTP status only, never the webhook's reply), `WEBHOOK_UNREACHABLE`, `TIMEOUT`. Exit 0 sent, 1 not sent, 2 usage.
+- The log gets one line per request: the event id, the end of the thread id, the bot and the HTTP status or error code. Never the text, the URL or the key.
+- In `listen.json` this is `"say": { "projects": { "<project id>": ["site", "main"] }, "maxChars": 2000, "perThreadPerMinute": 3, "perThreadPerHour": 20, "machinePerMinute": 10, "requireRunning": true }`. A change is picked up within a few seconds. `bot remove` also takes that bot out of `say`.
+- What it guards against: a key in a thread's command line, environment, output or log. It is not a wall against a hostile agent running as the same user, which can still read `listen.json` itself. Windows: not yet (no unix socket).
+
 ## T3's own MCP (optional)
 
 T3 Code has its own MCP server, and T3 Tots can use it next to the local tools. Say "connect T3 MCP" to the bot, then in T3 Code press Ctrl/Cmd+K, choose **Use T3 Code in another app (MCP)** and pick Grok Bot.
@@ -210,7 +238,7 @@ Threads that `t3ctl new` and `t3ctl tasks --upsert` start run in full access unl
 
 - `t3q.py` opens `statev2.sqlite` read-only. From `server-runtime.json` it reads only `host`, `port` and `pid`.
 - Scripts never open T3's `secrets/` or other credentials. The only token they read sits next to them, after your yes, with a 90-day TTL, and is never printed. Issue and revoke: [t3-tots-rules "Token"](skills/t3-tots-rules/SKILL.md).
-- Traffic stays on `127.0.0.1` except optional `t3listen` POSTs to your webhook. Exports redact API-key patterns and your home path.
+- Traffic stays on `127.0.0.1` except optional `t3listen` POSTs to your webhook. `t3say` talks only to `t3listen`'s private socket and never sees a webhook URL or key. Exports redact API-key patterns and your home path.
 - No token: read-only. With one, `t3ctl answer` sends only the answer you chose, and accepts an approval only with `--user-approved`. `t3ctl skills` writes only into `--to` and its own `out/`.
 
 Report issues in [SECURITY.md](SECURITY.md).

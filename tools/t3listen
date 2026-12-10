@@ -139,13 +139,35 @@ const ruleHits = (r, projectId, group) => (!r.projects || r.projects.includes(pr
 const botWants = (b, projectId, group) => (!b.only.length || b.only.some((r) => ruleHits(r, projectId, group))) && !b.skip.some((r) => ruleHits(r, projectId, group));
 const routeNames = (routing, projectId, group) => [...(botWants(routing.main, projectId, group) ? ["main"] : []), ...Object.keys(routing.bots).filter((n) => botWants(routing.bots[n], projectId, group))];
 const configRouting = (c) => { try { return compileRouting(c); } catch (err) { die("BAD_LISTEN_CONFIG", `listen.json ${err.message}`); } };
+// ---------- t3say: which projects' threads may message which bots (listen.json "say"; no "say" = nobody may) ----------
+// "say": { "projects": { "<project id>": ["<bot>", "main"] }, "maxChars": 2000, "perThreadPerMinute": 3, "perThreadPerHour": 20,
+//          "machinePerMinute": 10, "requireRunning": true }. It holds no URL or key: those stay with the bots.
+const SAY_LIMITS = { maxChars: [2000, 20000], perThreadPerMinute: [3, 60], perThreadPerHour: [20, 1000], machinePerMinute: [10, 600] }; // default, most
+function compileSay(s) { // -> { projects: { id: [bot] }, maxChars, perThreadPerMinute, perThreadPerHour, machinePerMinute, requireRunning }
+  const out = { projects: {}, requireRunning: true }; for (const [k, [d]] of Object.entries(SAY_LIMITS)) out[k] = d;
+  if (s === undefined || s === null) return out;
+  if (typeof s !== "object" || Array.isArray(s)) throw new Error('"say" must be an object');
+  const odd = Object.keys(s).find((k) => k !== "projects" && k !== "requireRunning" && !SAY_LIMITS[k]);
+  if (odd !== undefined) throw new Error(`say has "${String(odd).slice(0, 40)}"; it takes projects, requireRunning, ${Object.keys(SAY_LIMITS).join(", ")}`);
+  for (const [k, [, most]] of Object.entries(SAY_LIMITS)) if (s[k] !== undefined) {
+    if (!Number.isInteger(s[k]) || s[k] < 1 || s[k] > most) throw new Error(`say.${k} must be a whole number from 1 to ${most}`); out[k] = s[k]; }
+  if (s.requireRunning !== undefined) { if (typeof s.requireRunning !== "boolean") throw new Error("say.requireRunning must be true or false"); out.requireRunning = s.requireRunning; }
+  if (s.projects !== undefined && (!s.projects || typeof s.projects !== "object" || Array.isArray(s.projects))) throw new Error('say.projects must map project ids to bot names');
+  for (const [id, b] of Object.entries(s.projects || {})) {
+    const names = [].concat(b); const bad = names.find((n) => typeof n !== "string" || !(n === "main" || BOT_NAME.test(n)));
+    if (bad !== undefined) throw new Error(`say.projects["${String(id).slice(0, 60)}"] has "${String(bad).slice(0, 40)}"; list bot names (or "main")`);
+    out.projects[id] = names;
+  }
+  return out;
+}
+const configSay = (c) => { try { return compileSay(c.say); } catch (err) { die("BAD_LISTEN_CONFIG", `listen.json ${err.message}`); } };
 function loadConfig() {
   const c = readJSON(CONF, null);
-  if (!c) { if (DRY) return { machine: os.hostname().replace(/\.local$/, ""), approvals: flag("--approvals"), skipStaleMinutes: staleMinutes(optv("--skip-stale")), filters: null, routing: compileRouting({}), ...reliability({}), ...presenceSettings({}) };
+  if (!c) { if (DRY) return { machine: os.hostname().replace(/\.local$/, ""), approvals: flag("--approvals"), skipStaleMinutes: staleMinutes(optv("--skip-stale")), filters: null, routing: compileRouting({}), say: compileSay(), ...reliability({}), ...presenceSettings({}) };
     die("NO_LISTEN_CONFIG", `no listen.json next to t3listen. Create it with: node "${path.join(DIR, "t3listen")}" setup  (or use --dry-run)`); }
   if (!DRY && !/^https:\/\//.test(c.url || "") && !/^http:\/\/(127\.0\.0\.1|localhost)[:/]/.test(c.url || "")) die("BAD_LISTEN_CONFIG", "listen.json url must start with https:// (http only for localhost)");
   return { url: c.url, headers: c.headers || {}, machine: c.machine || os.hostname().replace(/\.local$/, ""), approvals: c.approvals === true || flag("--approvals"),
-    skipStaleMinutes: staleMinutes(c.skipStaleMinutes), filters: configFilters(c.filters), routing: configRouting(c), ...reliability(c), ...configPresence(c) };
+    skipStaleMinutes: staleMinutes(c.skipStaleMinutes), filters: configFilters(c.filters), routing: configRouting(c), say: configSay(c), ...reliability(c), ...configPresence(c) };
 }
 function lockDown(f) {
   if (process.platform !== "win32") { fs.chmodSync(f, 0o600); return; }
@@ -630,11 +652,86 @@ async function deliver(e, opts = {}) { // opts.now: send without the failure-wav
 }
 function reloadBots() { // listen.json changed while running (t3listen bot / subscribe / unsubscribe): pick up the new bots and rules
   let c; try {
-    c = JSON.parse(fs.readFileSync(CONF, "utf8")); const routing = compileRouting(c);
+    c = JSON.parse(fs.readFileSync(CONF, "utf8")); const routing = compileRouting(c), say = compileSay(c.say);
     if (!hookUrlOk(c.url)) throw new Error("url must start with https:// (http only for localhost)");
-    C.routing = routing; C.url = c.url; C.headers = c.headers || {}; // the main bot's webhook and key too, so a new one is used at once
+    C.routing = routing; C.url = c.url; C.headers = c.headers || {}; C.say = say; // the main bot's webhook and key too, so a new one is used at once; t3say's allowlist too
   } catch (err) { log(`listen.json changed but can't be used (${err instanceof SyntaxError ? "it is not valid JSON" : err.message}); keeping the bots and rules from before`); return; }
-  syncBots(); saveState(); log(`listen.json changed: ${bots.size - 1} extra bot(s); webhooks and subscriptions reloaded (other settings apply after a restart)`);
+  syncBots(); saveState(); log(`listen.json changed: ${bots.size - 1} extra bot(s); webhooks, subscriptions and t3say allowlist reloaded (other settings apply after a restart)`);
+}
+// ---------- t3say: a thread's own message to one bot, through this listener ----------
+// tools/t3say (run inside a T3 thread) writes one JSON line { bot, text, threadId } to say.sock next to t3listen. The socket is
+// 0600, so only this user can connect. This side checks the allowlist, size and rate limits, asks T3 for the thread (its title
+// and project come from T3, not from the caller), and POSTs one "thread.message" event to that bot. The webhook URL and key stay
+// in this process: replies hold a code, plain words and an HTTP status, never a URL, a header or the webhook's reply body.
+// Not on Windows yet (no unix socket there); t3say then says LISTENER_OFF.
+const SAY_SOCK = path.join(DIR, "say.sock"), SAY_FRAME = 64 * 1024, SAY_THREAD = /^[A-Za-z0-9._:-]{1,200}$/;
+function sayLimiter(now = Date.now) { // sliding windows in memory; a restart clears them (a brake, not a quota)
+  const hits = new Map(), count = (k, ms) => (hits.get(k) || []).filter((t) => now() - t < ms).length;
+  return {
+    full(threadId, s) {
+      if (count("*", 60e3) >= s.machinePerMinute) return `${s.machinePerMinute} messages a minute from this computer`;
+      if (count(threadId, 60e3) >= s.perThreadPerMinute) return `${s.perThreadPerMinute} messages a minute from one thread`;
+      if (count(threadId, 3600e3) >= s.perThreadPerHour) return `${s.perThreadPerHour} messages an hour from one thread`;
+      return null;
+    },
+    note(threadId) { const t = now(); for (const k of ["*", threadId]) hits.set(k, [...(hits.get(k) || []).filter((x) => t - x < 3600e3), t]); },
+  };
+}
+const sayNo = (code, message) => ({ ok: false, code, message });
+async function sayThread(id) { // -> { title, projectId, project, running } or null; throws when T3 can't be asked
+  const ep = endpoint(); if (!ep || !ep.token) throw new Error("no T3");
+  const p = await threadSnap(ep, id); if (!p) return null;
+  const t = p.thread || {};
+  return { title: t.title || id, projectId: t.projectId || null, project: meta.projects.get(t.projectId) || null, running: isActive(t) };
+}
+const sayLimits = sayLimiter();
+async function sayHandle(req, { config = C, threadInfo = sayThread, limiter = sayLimits, send = post, now = Date.now } = {}) {
+  if (!req || typeof req !== "object" || Array.isArray(req)) return sayNo("BAD_REQUEST", 'send one JSON line: {"bot":..,"text":..,"threadId":..}');
+  const bot = typeof req.bot === "string" ? req.bot : "", threadId = typeof req.threadId === "string" ? req.threadId : "", text = typeof req.text === "string" ? req.text : "";
+  if (!(bot === "main" || BOT_NAME.test(bot))) return sayNo("BAD_BOT", "a bot name is letters, digits, - and _");
+  if (!SAY_THREAD.test(threadId)) return sayNo("NO_THREAD", "no T3 thread id; run t3say inside a T3 thread");
+  if (!config) return sayNo("NOT_READY", "the listener is still starting; try again in a few seconds");
+  const s = config.say || compileSay(), n = [...text].length;
+  if (!text.trim()) return sayNo("EMPTY", "the message is empty");
+  if (n > s.maxChars) return sayNo("TOO_LONG", `the message has ${n} characters; the limit is ${s.maxChars}`);
+  const hook = bot === "main" ? { url: config.url, headers: config.headers } : ((config.routing && config.routing.bots) || {})[bot];
+  if (!hook || !hook.url) return sayNo("NO_SUCH_BOT", `this listener has no bot called "${bot}"`);
+  let t; try { t = await threadInfo(threadId); } catch { return sayNo("T3_NOT_REACHABLE", "the listener couldn't ask T3 about this thread"); }
+  if (!t) return sayNo("NO_THREAD", "T3 has no thread with this id");
+  if (s.requireRunning && !t.running) return sayNo("NOT_RUNNING", "only a thread with a run in progress may send a message");
+  if (!(s.projects[t.projectId] || []).includes(bot)) return sayNo("NOT_ALLOWED", `threads in project "${clean(t.project || t.projectId || "none")}" may not message "${bot}" (t3listen say allow ${bot} --project <p>)`);
+  const full = limiter.full(threadId, s); if (full) return sayNo("RATE_LIMITED", `limit reached: ${full}; try again later`);
+  limiter.note(threadId); // counted before the POST, so a slow or refusing webhook isn't asked again and again
+  const e = cleanEvent({ event: "thread.message", kind: "message", machine: config.machine, threadId, title: t.title || threadId, project: t.project || null, projectId: t.projectId || null, bot, message: text });
+  e.text = `T3 message from "${e.title}"${e.project ? ` (${e.project})` : ""} on ${e.machine}:\n${e.message}`;
+  e.sentAt = new Date(now()).toISOString();
+  e.eventId = crypto.createHash("sha256").update(`thread.message|${threadId}|${e.sentAt}|${e.message}`).digest("hex").slice(0, 16);
+  const r = await send(e, { config: { ...config, url: hook.url, headers: hook.headers || {} } });
+  if (r.ok) return { ok: true, code: "SENT", status: r.status, eventId: e.eventId, message: `sent to "${bot}" (HTTP ${r.status})` };
+  if (r.status) return { ok: false, code: "WEBHOOK_REJECTED", status: r.status, eventId: e.eventId, message: `the webhook for "${bot}" answered HTTP ${r.status}${r.status === 401 || r.status === 403 ? ` (its key may be wrong: t3listen test --bot ${bot})` : ""}; not sent again` };
+  return { ok: false, code: "WEBHOOK_UNREACHABLE", eventId: e.eventId, message: `the webhook for "${bot}" couldn't be reached (${clean(String(r.body || "error")).slice(0, 40)}); not sent again` };
+}
+function startSay() {
+  if (process.platform === "win32") { log("t3say: not available on Windows yet; messages from threads are off"); return; }
+  try { if (fs.lstatSync(SAY_SOCK).isSocket()) fs.unlinkSync(SAY_SOCK); } catch {} // left by a listener that crashed; anything else is not touched
+  const server = require("net").createServer((c) => {
+    let buf = "", taken = false, replied = false; c.setTimeout(30000, () => c.destroy()); c.on("error", () => {});
+    const reply = (o, line) => { if (replied) return; replied = true; c.end(JSON.stringify(o) + "\n"); if (line) log(line); };
+    c.on("data", (d) => {
+      if (taken || replied) return; buf += d; // one request a connection
+      if (Buffer.byteLength(buf) > SAY_FRAME) return reply(sayNo("TOO_LARGE", `a request may be ${SAY_FRAME / 1024} KB at most`));
+      const nl = buf.indexOf("\n"); if (nl < 0) return;
+      let req; try { req = JSON.parse(buf.slice(0, nl)); } catch { return reply(sayNo("BAD_REQUEST", "the request is not valid JSON")); }
+      taken = true;
+      const who = `from thread ${req && SAY_THREAD.test(String(req.threadId)) ? String(req.threadId).slice(-12) : "?"} to bot "${req && (req.bot === "main" || BOT_NAME.test(String(req.bot))) ? req.bot : "?"}"`;
+      sayHandle(req).then((r) => reply(r, r.ok ? `t3say: message ${r.eventId} ${who} -> HTTP ${r.status}` : `t3say: ${r.code} ${who}${r.status ? ` (HTTP ${r.status})` : ""}`),
+        (err) => reply(sayNo("INTERNAL", "the listener hit an error; see its log"), `t3say: error: ${clean(err.message)}`));
+    });
+  });
+  const old = process.umask(0o177); // the socket is made 0600; bind happens inside listen()
+  try { server.listen(SAY_SOCK, () => { try { fs.chmodSync(SAY_SOCK, 0o600); } catch {} log("t3say: threads can message their allowed bots (say.sock)"); }); } finally { process.umask(old); }
+  server.on("error", (err) => log(`t3say: say.sock not started (${err.code || err.message}); messages from threads are off`));
+  process.on("exit", () => { try { if (fs.lstatSync(SAY_SOCK).isSocket()) fs.unlinkSync(SAY_SOCK); } catch {} });
 }
 let pruned = Date.now();
 setInterval(() => { if (DRY || !C) return; if (Date.now() - pruned > 3600e3) { pruned = Date.now(); pruneFinished(); saveState(); } for (const b of bots.values()) b.retryRound().catch((err) => log("error:", err.message)); }, 60000).unref();
@@ -971,6 +1068,7 @@ async function run() {
     for (const s of Object.values(S.sent)) { delete s.parked; delete s.e; delete s.retryLater; } for (const f2 of Object.values(S.finished)) { delete f2.parked; delete f2.retryLater; }
   }
   syncBots();
+  if (!DRY) startSay();
   if (!DRY) fs.watchFile(CONF, { interval: 2000, persistent: false }, (now, before) => { if (now.mtimeMs !== before.mtimeMs) reloadBots(); });
   for (const s of ["SIGINT", "SIGTERM"]) process.on(s, () => process.exit(0));
   log(`t3listen started${DRY ? " (dry run: payloads are printed, nothing is sent)" : ""}; machine "${C.machine}", approvals ${C.approvals ? "on" : "off"}`);
@@ -1105,7 +1203,7 @@ function status() {
   if (!running) { const p = +(fs.existsSync(PID) && fs.readFileSync(PID, "utf8")); if (p && pidIsListener(p)) { running = true; pid = p; } }
   const st = readJSON(STATE, { sent: {} }), open = Object.values(st.sent || {}).filter((s) => !s.skipped).length;
   let tail = ""; try { tail = fs.readFileSync(LOG, "utf8").trim().split("\n").slice(-3).join("\n"); } catch {}
-  console.log(`autostart: ${inst}\nrunning: ${running ? `yes (pid ${pid})` : "no"}\nconfig: ${fs.existsSync(CONF) ? "listen.json present" : "no listen.json yet"}\napprovals: ${approvalsLine(readJSON(CONF, {}).approvals === true, /--approvals\b/.test(serviceArgs()))}\nfilters: ${filtersLine((readJSON(CONF, {}) || {}).filters)}\nlistener settings: ${settingsLine(readJSON(CONF, {}) || {})}\nbots:\n${botLines(readJSON(CONF, {}) || {}).map((l) => "  " + l).join("\n")}\nopen questions sent: ${open}${tail ? `\nlast log lines:\n${tail}` : ""}`);
+  console.log(`autostart: ${inst}\nrunning: ${running ? `yes (pid ${pid})` : "no"}\nconfig: ${fs.existsSync(CONF) ? "listen.json present" : "no listen.json yet"}\napprovals: ${approvalsLine(readJSON(CONF, {}).approvals === true, /--approvals\b/.test(serviceArgs()))}\nfilters: ${filtersLine((readJSON(CONF, {}) || {}).filters)}\nlistener settings: ${settingsLine(readJSON(CONF, {}) || {})}\nbots:\n${botLines(readJSON(CONF, {}) || {}).map((l) => "  " + l).join("\n")}\n${sayLines(readJSON(CONF, {}) || {}).join("\n")}\nopen questions sent: ${open}${tail ? `\nlast log lines:\n${tail}` : ""}`);
 }
 // ---------- bots and subscriptions (edits listen.json; a running listener picks the change up within a minute) ----------
 const optAll = (f) => argv.flatMap((a, i) => (a === f && argv[i + 1] !== undefined ? [argv[i + 1]] : a.startsWith(f + "=") ? [a.slice(f.length + 1)] : []));
@@ -1142,7 +1240,7 @@ async function botsCmd() { console.log(botLines(confOrDie()).join("\n")); }
 async function botCmd() { // bot add <name> [--project p]... [--events a,b] (URL and key on stdin) | bot remove <name>
   const sub = argv[1], name = argv[2], c = confOrDie(); c.bots = c.bots || {};
   if (!["add", "remove"].includes(sub) || !name) die("USAGE", "t3listen bot add <name> [--project p]... [--events a,b] | bot remove <name>");
-  if (sub === "remove") { if (!c.bots[name]) die("NOT_FOUND", `no bot called "${clean(name)}"`); delete c.bots[name]; return saveBots(c); }
+  if (sub === "remove") { if (!c.bots[name]) die("NOT_FOUND", `no bot called "${clean(name)}"`); delete c.bots[name]; dropSayGrants(c, name); return saveBots(c); }
   if (!BOT_NAME.test(name) || name.toLowerCase() === "main") die("USAGE", `"${clean(name)}" is not a usable bot name (letters, digits, - and _; "main" is the main bot)`);
   const rule = await ruleFromArgs(), had = c.bots[name], ruled = Object.keys(rule).length > 0;
   if (had && !flag("--replace")) die("EXISTS", `a bot called "${name}" is already there. Change what it gets with subscribe / unsubscribe, or pass --replace to give it a new webhook`);
@@ -1168,6 +1266,35 @@ async function subscribeCmd(un) { // subscribe|unsubscribe <bot|main> [--project
     else if (!only.some(same)) only.push(rule);
   }
   saveBots(c);
+}
+function dropSayGrants(c, name) { // a removed bot keeps no t3say grant, so a new bot by that name starts with none
+  const pr = (c.say && c.say.projects) || {};
+  for (const id of Object.keys(pr)) { pr[id] = [].concat(pr[id]).filter((b) => b !== name); if (!pr[id].length) delete pr[id]; }
+}
+function sayLines(c, projects) {
+  let s; try { s = compileSay(c.say); } catch (err) { return [`t3say: invalid, the listener won't start: listen.json ${err.message}`]; }
+  const title = (id) => clean(((projects || []).find((x) => x.id === id) || {}).title || id);
+  const rows = Object.entries(s.projects).filter(([, b]) => b.length);
+  if (!rows.length) return ["t3say: off (no project may message a bot; t3listen say allow <bot|main> --project <p>)"];
+  return [`t3say: up to ${s.maxChars} characters; ${s.perThreadPerMinute} a minute and ${s.perThreadPerHour} an hour from one thread, ${s.machinePerMinute} a minute in all${s.requireRunning ? "; only from a running thread" : ""}`,
+    ...rows.map(([id, b]) => `  ${title(id)} -> ${b.join(", ")}`)];
+}
+async function sayCmd() { // say | say allow|deny <bot|main> --project p...
+  const sub = argv[1], name = argv[2], c = confOrDie();
+  if (!sub) { console.log(sayLines(c, await t3Projects()).join("\n")); return; }
+  if (!["allow", "deny"].includes(sub) || !name || name.startsWith("--")) die("USAGE", "t3listen say [allow|deny <bot|main> --project p...]");
+  if (name !== "main" && !(c.bots || {})[name]) die("NOT_FOUND", `no bot called "${clean(name)}"`);
+  const names = optAll("--project"); if (!names.length) die("USAGE", "say which project: --project <title or id> (can be repeated)");
+  const all = await t3Projects(), ps = names.map((q) => projectRef(q, all));
+  c.say = c.say || {}; const pr = (c.say.projects = c.say.projects || {});
+  for (const p of ps) {
+    const list = [].concat(pr[p.id] || []);
+    if (sub === "allow" && !list.includes(name)) list.push(name);
+    const kept = sub === "deny" ? list.filter((b) => b !== name) : list;
+    if (kept.length) pr[p.id] = kept; else delete pr[p.id];
+  }
+  try { compileSay(c.say); } catch (err) { die("BAD_LISTEN_CONFIG", `listen.json ${err.message}`); }
+  saveConf(c); console.log(sayLines(c, all).join("\n")); console.log("A running listener picks this up within a few seconds.");
 }
 async function test() {
   C = loadConfig(); const bot = optv("--bot"), hook = bot && bot !== "main" ? C.routing.bots[bot] : C;
@@ -1219,7 +1346,8 @@ t3listen test [--dry-run] [--bot name]   send one test event to the main bot's w
 t3listen bots                     list the bots and what each gets
 t3listen bot add <name> [--project p]... [--events a,b] [--everything] [--replace] | bot remove <name>   add a bot (its webhook URL and key are read from stdin, like setup) or remove one
 t3listen subscribe|unsubscribe <bot|main> [--project p]... [--events a,b]   change what a bot gets; events: questions, approvals, finished, cancelled, failed
+t3listen say [allow|deny <bot|main> --project p...]   which projects' threads may message which bot with t3say (list, or change)
 t3listen preview-finish --thread id|title   print the run-end event for a thread's latest ended run (sends nothing)
 t3listen install [--approvals] | uninstall | status   start at login (macOS LaunchAgent, Windows logon task, Linux systemd --user)`;
-if (require.main !== module) module.exports = { skillsNote, afterTimeouts, MAX_TIMEOUTS, pidIsListener, mergeMissed, compileRouting, routeNames, eventGroup, EVENT_GROUPS, botText, stableNode, runEndBudget, RUN_ENDS_PER_MINUTE, cachedPresence, PRESENCE_CACHE_MS, rateLimitPause, RATE_LIMIT_PAUSE_MS, staleRunEnd, RUN_END_KEEP_MS, newMissed, noteMissed, missedEvent, CATCH_UP_MINUTES, readPresence, presentInT3, PRESENT_IDLE_SECONDS, presenceSettings, post, settleDelivery, keepForRetry, refillFromState, MAX_RETRY_QUEUE, pickThread, idLike, systemdUnit, localTime, approvalsLine, staleMinutes, RED, clean, cleanEvent, summary, requestInfo, endedAt, tickLastAlive, catchUpThreads, afterSnapshotListen, usageLimitFields, shellReadyToArm, canArmResume, compileFilters, filterSkip, filterDecision, filtersLine, catchUpSince, reliability, settingsLine, failureKey, repeatCheck, waveDelay, batchEvent };
-else ({ run, setup, test, bots: botsCmd, bot: botCmd, subscribe: () => subscribeCmd(false), unsubscribe: () => subscribeCmd(true), "preview-finish": previewFinish, install: async () => install(), uninstall: async () => uninstall(), status: async () => status() }[cmd] || (async () => console.log(USAGE)))().catch((e) => { console.error("error:", e.message); process.exit(1); });
+if (require.main !== module) module.exports = { skillsNote, afterTimeouts, MAX_TIMEOUTS, pidIsListener, mergeMissed, compileRouting, routeNames, eventGroup, EVENT_GROUPS, botText, stableNode, runEndBudget, RUN_ENDS_PER_MINUTE, cachedPresence, PRESENCE_CACHE_MS, rateLimitPause, RATE_LIMIT_PAUSE_MS, staleRunEnd, RUN_END_KEEP_MS, newMissed, noteMissed, missedEvent, CATCH_UP_MINUTES, readPresence, presentInT3, PRESENT_IDLE_SECONDS, presenceSettings, post, settleDelivery, keepForRetry, refillFromState, MAX_RETRY_QUEUE, pickThread, idLike, systemdUnit, localTime, approvalsLine, staleMinutes, RED, clean, cleanEvent, summary, requestInfo, endedAt, tickLastAlive, catchUpThreads, afterSnapshotListen, usageLimitFields, shellReadyToArm, canArmResume, compileFilters, filterSkip, filterDecision, filtersLine, catchUpSince, reliability, settingsLine, failureKey, repeatCheck, waveDelay, batchEvent, compileSay, sayLimiter, sayHandle, sayLines, SAY_LIMITS };
+else ({ run, setup, test, bots: botsCmd, bot: botCmd, subscribe: () => subscribeCmd(false), unsubscribe: () => subscribeCmd(true), say: sayCmd, "preview-finish": previewFinish, install: async () => install(), uninstall: async () => uninstall(), status: async () => status() }[cmd] || (async () => console.log(USAGE)))().catch((e) => { console.error("error:", e.message); process.exit(1); });

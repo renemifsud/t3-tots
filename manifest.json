@@ -66,8 +66,8 @@
    "path": "tools/t3listen",
    "dest": "t3listen",
    "kind": "tool",
-   "bytes": 117981,
-   "sha256": "0f1ca1c6f0266b950a451b5bf8120a1e1d969375584c8c804e70c203c5aef2e8",
+   "bytes": 130419,
+   "sha256": "d84b695494783452800bb67e28debda341cc78ccc49436015e1f6e1f607fad2b",
    "targets": [
     "macos",
     "linux",
@@ -87,6 +87,19 @@
     "box"
    ],
    "purpose": "Windows wrapper for t3listen"
+  },
+  {
+   "path": "tools/t3say",
+   "dest": "t3say",
+   "kind": "tool",
+   "bytes": 3409,
+   "sha256": "de743eac2df0444b4ed67c9e765add197793cd6df9974d01a13774544eafeb1d",
+   "targets": [
+    "macos",
+    "linux",
+    "box"
+   ],
+   "purpose": "sends one message from a T3 thread to an allowed t3listen bot, through the running listener (optional)"
   },
   {
    "path": "tools/export.js",
@@ -277,8 +290,8 @@
    "path": "skills/t3-install-tools/SKILL.md",
    "dest": "t3-install-tools/SKILL.md",
    "kind": "skill",
-   "bytes": 62394,
-   "sha256": "ff9bc83783f721ef97ee700264fdcb969433c4f045e6a492a049745810fa11b2"
+   "bytes": 62543,
+   "sha256": "0796e22461953951fb55528528a7a745164effdc3f3f81d0a1b81d3dd7213617"
   },
   {
    "path": "skills/t3-new-thread/SKILL.md",
@@ -291,8 +304,8 @@
    "path": "skills/t3-phone-answers/SKILL.md",
    "dest": "t3-phone-answers/SKILL.md",
    "kind": "skill",
-   "bytes": 20975,
-   "sha256": "9d24b6c3d76d83e72e5a5950c2263af9267dd289f98832b74ab1a5ea5395f07b"
+   "bytes": 21733,
+   "sha256": "14b19a92715ed5fd2bb805eea415729d1088244f5cf99000861bef8546db3695"
   },
   {
    "path": "skills/t3-pm-thread/SKILL.md",
