@@ -14,7 +14,7 @@ const req = (over = {}) => ({ bot: "site", text: "hello", threadId: "T1", ...ove
 
 test("say config: defaults, limits and mistakes are named without a URL or key", () => {
   const d = l.compileSay();
-  assert.deepEqual(d, { projects: {}, requireRunning: true, maxChars: 2000, perThreadPerMinute: 3, perThreadPerHour: 20, machinePerMinute: 10 });
+  assert.deepEqual(d, { projects: {}, requireRunning: true, running: {}, maxChars: 2000, perThreadPerMinute: 3, perThreadPerHour: 20, machinePerMinute: 10 });
   assert.deepEqual(l.compileSay({ projects: { p1: "site" }, maxChars: 50 }).projects, { p1: ["site"] });
   for (const [bad, re] of [[[], /must be an object/], [{ url: URL_ }, /say has "url"/], [{ maxChars: 0 }, /maxChars must be a whole number/],
     [{ maxChars: 1e9 }, /from 1 to 20000/], [{ projects: { p1: ["../x"] } }, /list bot names/], [{ projects: [] }, /map project ids/], [{ requireRunning: "no" }, /true or false/]])
@@ -118,5 +118,98 @@ live("t3say, live: CLI allowlist, a real send through say.sock, refusals, and no
     assert.doesNotMatch(seen, /fixture-key|127\.0\.0\.1:\d+\/hook/, "no key or webhook URL in t3say's output, the CLI or the log");
     assert.doesNotMatch(f.out, /hello site|from stdin/, "the log has no message text");
     await f.stop(); assert.equal(fs.existsSync(path.join(f.dir, "say.sock")), false, "the socket goes with the listener");
+  } finally { await f.close(); }
+});
+
+test("say running: a project can override the machine-wide default either way; listen.json without it is unchanged", () => {
+  assert.deepEqual(l.compileSay({ projects: { p1: ["site"] } }).running, {}, "an old say block has no overrides");
+  const s = l.compileSay({ requireRunning: true, running: { p1: false, p2: true } });
+  assert.equal(l.needsRunning(s, "p1"), false); assert.equal(l.needsRunning(s, "p2"), true); assert.equal(l.needsRunning(s, "p3"), true, "the default");
+  assert.equal(l.needsRunning(l.compileSay({ requireRunning: false, running: { p2: true } }), "p3"), false);
+  for (const bad of [{ running: [] }, { running: { p1: "no" } }, { running: null }]) assert.throws(() => l.compileSay(bad), /say\.running/, JSON.stringify(bad));
+});
+
+test("say running: the per-project setting decides who must be running", async () => {
+  const go = (say, running) => l.sayHandle(req(), { config: conf(say), threadInfo: thread({ running }), limiter: l.sayLimiter(), send: okSend([]) });
+  assert.equal((await go({ projects: { p1: ["site"] }, running: { p1: false } }, false)).code, "SENT", "off for p1: an idle thread sends");
+  assert.equal((await go({ projects: { p1: ["site"] }, running: { p2: false } }, false)).code, "NOT_RUNNING", "off for another project only");
+  const no = await go({ projects: { p1: ["site"] }, requireRunning: false, running: { p1: true } }, false);
+  assert.equal(no.code, "NOT_RUNNING", "on for p1 beats a default of off"); assert.match(no.message, /t3listen say running off --project/);
+  assert.equal((await go({ projects: { p1: ["site"] }, requireRunning: false, running: { p1: true } }, true)).code, "SENT");
+});
+
+test("say: refused requests count toward the limit, and T3 is not asked once it is reached", async () => {
+  let asked = 0; const lim = l.sayLimiter(() => 0), c = conf({ projects: { p2: ["site"] }, perThreadPerMinute: 2 });
+  const info = async () => { asked++; return { title: "x", projectId: "p1", project: "proj", running: true }; };
+  const go = (over) => l.sayHandle(req(over), { config: c, threadInfo: info, limiter: lim, send: okSend([]) });
+  assert.equal((await go()).code, "NOT_ALLOWED"); assert.equal((await go({ text: " " })).code, "EMPTY");
+  assert.equal((await go()).code, "RATE_LIMITED", "two refusals used up the minute"); assert.equal(asked, 1, "the third request never reached T3");
+});
+
+test("say timeouts: the listener's work ends before its socket closes, and that before t3say gives up", () => {
+  const t = l.SAY_TIMEOUTS;
+  assert.ok(t.t3 + t.post < t.socket, JSON.stringify(t)); assert.ok(t.socket < t.client, JSON.stringify(t));
+});
+
+test("bots: a bot with noEvents gets no event at all, but t3say can still message it", async () => {
+  const routing = l.compileRouting({ bots: { quiet: { url: URL_, noEvents: true }, all: { url: URL_ } } });
+  for (const g of l.EVENT_GROUPS) assert.deepEqual(l.routeNames(routing, "p1", g), ["main", "all"], g);
+  assert.throws(() => l.compileRouting({ bots: { quiet: { url: URL_, noEvents: "yes" } } }), /noEvents must be true or false/);
+  assert.equal(l.botText("quiet", { noEvents: true }), "quiet: gets no events (t3say messages only)");
+  const c = { ...conf({ projects: { p1: ["quiet"] } }), routing };
+  assert.equal((await l.sayHandle(req({ bot: "quiet" }), { config: c, threadInfo: thread(), limiter: l.sayLimiter(), send: okSend([]) })).code, "SENT");
+});
+
+test("say cleanup: a project that loses its last bot loses its running setting", () => {
+  const c = { say: { projects: { p1: ["site"], p2: ["site", "other"] }, running: { p1: false, p2: false } } };
+  l.dropSayGrants(c, "site");
+  assert.deepEqual(c.say, { projects: { p2: ["other"] }, running: { p2: false } });
+  l.dropSayGrants(c, "other"); assert.deepEqual(c.say, { projects: {} }, "no empty running map is left behind");
+});
+
+live("t3say, live: a no-events bot, per-project running on|off, and -- before a message", async () => {
+  const f = await startFake();
+  try {
+    fs.copyFileSync(path.join(__dirname, "..", "tools", "t3say"), path.join(f.dir, "t3say"));
+    const quiet = await f.addHook(); f.writeConfig({ headers: { Authorization: KEY } });
+    const say = (args, threadId) => new Promise((resolve) => {
+      const c = cp.spawn(process.execPath, [path.join(f.dir, "t3say"), ...args], { env: { PATH: process.env.PATH, T3CODE_THREAD_ID: threadId } });
+      let out = ""; c.stdout.on("data", (d) => (out += d)); c.stderr.on("data", (d) => (out += d)); c.stdin.end("");
+      c.on("exit", (code) => resolve({ code, out }));
+    });
+    const conf_ = () => JSON.parse(fs.readFileSync(path.join(f.dir, "listen.json"), "utf8"));
+    const out = (r) => r.stdout + r.stderr;
+    let r = await f.cli(["bot", "add", "quiet", "--events", "none", "--project", "proj"], `${quiet.url}\nAuthorization: ${KEY}\n`); assert.match(out(r), /^USAGE: --events none/);
+    r = await f.cli(["bot", "add", "quiet", "--events", "none"], `${quiet.url}\nAuthorization: ${KEY}\n`); assert.equal(r.status, 0, out(r));
+    assert.match(r.stdout, /quiet: gets no events \(t3say messages only\)/); assert.equal(conf_().bots.quiet.noEvents, true);
+    r = await f.cli(["status"]); assert.match(r.stdout, /bots:\n {2}main: gets everything\n {2}quiet: gets no events \(t3say messages only\)/);
+    r = await f.cli(["unsubscribe", "quiet", "--events", "failed"]); assert.match(out(r), /^NO_EVENTS/);
+
+    r = await f.cli(["say", "running", "off", "--project", "proj"]); assert.match(out(r), /^NOT_ALLOWED: "proj" may message no bot yet/);
+    r = await f.cli(["say", "allow", "quiet", "--project", "proj"]); assert.equal(r.status, 0, out(r));
+    r = await f.cli(["say", "running", "off", "--project", "proj"]); assert.equal(r.status, 0, out(r));
+    assert.match(r.stdout, /default: only from a running thread\n {2}proj -> quiet; idle threads too \(set for this project\)/);
+    assert.deepEqual(conf_().say.running, { p1: false });
+    r = await f.cli(["say"]); assert.match(r.stdout, /proj -> quiet; idle threads too \(set for this project\)/);
+    r = await f.cli(["status"]); assert.match(r.stdout, /p1 -> quiet; idle threads too \(set for this project\)/);
+    r = await f.cli(["say", "running", "maybe"]); assert.match(out(r), /^USAGE/);
+    r = await f.cli(["say", "running", "default"]); assert.match(out(r), /^USAGE: say running default needs --project/);
+
+    f.setThread({ id: "T2", title: "Idle", status: "idle", activeRunId: null, projectId: "p1" }, { runs: [], turnItems: [] });
+    f.start(); await f.waitFor(() => /t3say: threads can message/.test(f.out), 8000, "say.sock");
+    let s = await say(["--bot", "quiet", "--", "--help", "-h", "me"], "T2"); assert.equal(s.code, 0, s.out);
+    assert.deepEqual(quiet.posts.map((e) => e.message), ["--help -h me"], "words after -- are message, and the idle thread may send");
+
+    r = await f.cli(["say", "running", "default", "--project", "proj"]); assert.equal(r.status, 0, out(r)); assert.equal(conf_().say.running, undefined);
+    await f.waitFor(() => (f.out.match(/t3say allowlist reloaded/g) || []).length >= 1, 8000, "reload");
+    s = await say(["--bot", "quiet", "again"], "T2"); assert.match(s.out, /^NOT_RUNNING/, "back to the machine default");
+    r = await f.cli(["say", "running", "off"]); assert.equal(r.status, 0, out(r)); assert.match(r.stdout, /default: idle threads may send too/); assert.equal(conf_().say.requireRunning, false);
+
+    r = await f.cli(["say", "running", "on", "--project", "proj"]); assert.equal(r.status, 0, out(r));
+    r = await f.cli(["say", "deny", "quiet", "--project", "proj"]); assert.equal(r.status, 0, out(r));
+    assert.equal(conf_().say.running, undefined, "deny of the last bot drops the project's setting");
+    r = await f.cli(["subscribe", "quiet", "--events", "failed"]); assert.equal(r.status, 0, out(r));
+    assert.match(r.stdout, /quiet: gets failed from every project/); assert.equal(conf_().bots.quiet.noEvents, undefined);
+    assert.doesNotMatch(f.out + out(r), /fixture-key/);
   } finally { await f.close(); }
 });

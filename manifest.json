@@ -1,8 +1,8 @@
 {
  "name": "t3-tots",
- "version": "v1.5.1-t3say.2",
+ "version": "v1.5.1-t3say.3",
  "repo": "https://github.com/renemifsud/t3-tots",
- "raw_base": "https://raw.githubusercontent.com/renemifsud/t3-tots/v1.5.1-t3say.2/",
+ "raw_base": "https://raw.githubusercontent.com/renemifsud/t3-tots/v1.5.1-t3say.3/",
  "requires": {
   "python": ">=3.8",
   "node": ">=22 (t3ctl, t3listen), >=18 (export.js, survey.js)"
@@ -66,8 +66,8 @@
    "path": "tools/t3listen",
    "dest": "t3listen",
    "kind": "tool",
-   "bytes": 130786,
-   "sha256": "a2a7c88ef5532e111d1630fa6ed774995e54c806c8e0588fd76561defc2ffe01",
+   "bytes": 135903,
+   "sha256": "b583bbfaf28fe4812994d19470908c56277f07de42adcd8b80f4b41409575dd2",
    "targets": [
     "macos",
     "linux",
@@ -92,8 +92,8 @@
    "path": "tools/t3say",
    "dest": "t3say",
    "kind": "tool",
-   "bytes": 3409,
-   "sha256": "de743eac2df0444b4ed67c9e765add197793cd6df9974d01a13774544eafeb1d",
+   "bytes": 3959,
+   "sha256": "d94a7c3d3daa6975f5880576ee3e855893b529c70046f605fe3390ea90878352",
    "targets": [
     "macos",
     "linux",
@@ -276,8 +276,8 @@
    "path": "skills/t3-getting-started/SKILL.md",
    "dest": "t3-getting-started/SKILL.md",
    "kind": "skill",
-   "bytes": 16031,
-   "sha256": "074d54130fc6428ea774012353a54e076a539358645453858a0de583396d99ca"
+   "bytes": 16029,
+   "sha256": "7d0b51406313ff009a584639577a61104978a9c1f30b10205cf686d4cf90e50e"
   },
   {
    "path": "skills/t3-handoff/SKILL.md",
@@ -290,8 +290,8 @@
    "path": "skills/t3-install-tools/SKILL.md",
    "dest": "t3-install-tools/SKILL.md",
    "kind": "skill",
-   "bytes": 62597,
-   "sha256": "9d6466ff9b213480b42003595f3f3ba1048a00d6ca2062645005596369368b26"
+   "bytes": 63926,
+   "sha256": "6bf02c8fb3a187cb2c6d1416b4e20be5d9500fbc5a8fb77cc61ef9102a2f989f"
   },
   {
    "path": "skills/t3-new-thread/SKILL.md",
@@ -304,8 +304,8 @@
    "path": "skills/t3-phone-answers/SKILL.md",
    "dest": "t3-phone-answers/SKILL.md",
    "kind": "skill",
-   "bytes": 21733,
-   "sha256": "14b19a92715ed5fd2bb805eea415729d1088244f5cf99000861bef8546db3695"
+   "bytes": 21988,
+   "sha256": "1bbffef0e566bb377dbd7ca3d206c69a1c9c07a7845c573545571eedd5644728"
   },
   {
    "path": "skills/t3-pm-thread/SKILL.md",

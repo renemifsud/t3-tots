@@ -8,7 +8,7 @@ description: >-
   Not for updating T3 Code or dev tools (t3-update).
 ---
 
-Follow the t3-tots-rules skill (skills/t3-tots-rules/SKILL.md). Steps that use the box, ListMachines, routines, cards or SendToUser are Grok Bot only; other agents follow t3-tots-rules "Grok Bot only". The scripts live in the repo github.com/Deepusleepy/t3-tots (MIT). This skill pins release `v1.5.1-t3say.2` by sha256, so a changed repo can't change what gets installed. Any mismatch installs nothing (`HASH_MISMATCH`). The same release also carries the t3-* skills, each listed with its sha256 in that tag's `manifest.json`; "Update T3 Tots" below brings scripts and live skills to one tag with one yes.
+Follow the t3-tots-rules skill (skills/t3-tots-rules/SKILL.md). Steps that use the box, ListMachines, routines, cards or SendToUser are Grok Bot only; other agents follow t3-tots-rules "Grok Bot only". The scripts live in the repo github.com/renemifsud/t3-tots (MIT), a fork of github.com/Deepusleepy/t3-tots; installs and updates come from the fork. This skill pins release `v1.5.1-t3say.3` by sha256, so a changed repo can't change what gets installed. Any mismatch installs nothing (`HASH_MISMATCH`). The same release also carries the t3-* skills, each listed with its sha256 in that tag's `manifest.json`; "Update T3 Tots" below brings scripts and live skills to one tag with one yes.
 
 The box copy needs no approval. Writing to a user's computer needs their yes; the one setup yes in t3-getting-started covers it. If a computer's t3ctl or t3listen hashes differ from the manifest because someone updated them locally ahead of a release, report that and don't install over them until a release pins them. Never touch the `token` file, `listen.json` or the other data files in the tools folder. Skill sync only reads and writes on the box (`/workspace/t3-tots-skill-sync/`) and changes only skills whose id starts with `t3-`; every other skill is left alone.
 
@@ -49,15 +49,15 @@ Installs tools only. Live Grok Bot skills are applied by the main agent with Upd
 other agents install skills with `t3ctl skills install`. The tools folder stays flat: each file
 goes to its manifest `dest` (tools/windows/t3ctl.cmd becomes t3ctl.cmd)."""
 import difflib, hashlib, json, os, pathlib, re, shutil, sys, time, unicodedata, urllib.error, urllib.request
-REPO = "Deepusleepy/t3-tots"; PIN = "v1.5.1-t3say.2"
+REPO = "renemifsud/t3-tots"; PIN = "v1.5.1-t3say.3"
 PINNED = {
  "tools/t3q.py": ["t3q.py", "12d29e79ae4db85a25ee89385255195bc1fd3680715065c55d2a91160ba7e023"],
  "tools/thread-match.js": ["thread-match.js", "4127b89c1a4235c970e02bf450d227402ed4bf6d98b927e148463c1352918113"],
  "tools/t3ctl": ["t3ctl", "a72400871c4ed86aece4712db083d9d01406248d87d48fd9785cf9047fc0028d"],
  "tools/windows/t3ctl.cmd": ["t3ctl.cmd", "b53d3a36313f6d78c4feeba028823c836b3e64e3b42a5b33ea4a6fe73be30d6e"],
- "tools/t3listen": ["t3listen", "a2a7c88ef5532e111d1630fa6ed774995e54c806c8e0588fd76561defc2ffe01"],
+ "tools/t3listen": ["t3listen", "b583bbfaf28fe4812994d19470908c56277f07de42adcd8b80f4b41409575dd2"],
  "tools/windows/t3listen.cmd": ["t3listen.cmd", "2a818c7c0471268de6b065ac20e08ff849a6262d07752160ee651a29286abcf5"],
- "tools/t3say": ["t3say", "de743eac2df0444b4ed67c9e765add197793cd6df9974d01a13774544eafeb1d"],
+ "tools/t3say": ["t3say", "d94a7c3d3daa6975f5880576ee3e855893b529c70046f605fe3390ea90878352"],
  "tools/export.js": ["export.js", "666093930cf3f2cafa270e7859635d243e81e490d4d8fee4f89da8e1c522773b"],
  "tools/survey.js": ["survey.js", "2b7626993882eb6fccfef6bca90d366c8c3a3bc54542013e99882f36890047a1"],
  "tools/t3ui": ["t3ui", "221951527b7250375dc97ec63fababa09e693b3af0e5ae1132d42aee67f2b23f"],
@@ -133,15 +133,25 @@ def front(t):  # (name, description, body) from a SKILL.md with YAML frontmatter
             else: desc.append(v.strip("'\""))
     return name, " ".join(w for w in " ".join(desc).split()), body
 norm = lambda t: (lambda n, d, b: (n, d, b.strip("\n")))(*front(t))
-def latest():
+# A release tag as a number to compare: v1.5.1 < v1.5.1-t3say.1 < v1.5.1-t3say.2 < v1.5.2. A fork tag is its base release plus
+# the fork's changes, so it counts after that release. Not a release tag: () (older than any).
+vt = lambda v: (lambda m: tuple(int(x) for x in m.groups("0")) if m else ())(re.match(r"v(\d+)\.(\d+)\.(\d+)(?:-t3say\.(\d+))?", v))
+def latest():  # the newest release tag of REPO by vt (the API lists tags by name, not by version), with its notes if it has a release
+    api = lambda p: urllib.request.urlopen(urllib.request.Request(os.environ.get("T3TOTS_API_BASE", f"https://api.github.com/repos/{REPO}/") + p, headers={"User-Agent": "t3-tots"}), timeout=30)
     try:
-        with urllib.request.urlopen(urllib.request.Request(f"https://api.github.com/repos/{REPO}/releases/latest", headers={"User-Agent": "t3-tots"}), timeout=30) as r: return json.loads(r.read())
+        with api("tags?per_page=100") as r: tags = [t["name"] for t in json.loads(r.read()) if vt(t["name"])]
     except urllib.error.HTTPError as e:
-        if e.code != 404: sys.exit(f"DOWNLOAD_FAILED releases/latest: {e}")
-        sys.exit(f"REPO_PRIVATE_OR_MISSING: the box can't see releases. On a computer where gh is signed in run: "
-                 f"gh release view -R {REPO} --json tagName,publishedAt,body")
+        if e.code != 404: sys.exit(f"DOWNLOAD_FAILED tags: {e}")
+        sys.exit(f"REPO_PRIVATE_OR_MISSING: the box can't see the tags. On a computer where gh is signed in run: "
+                 f"gh api repos/{REPO}/tags --jq '.[].name' and take the newest (v1.5.1-t3say.2 is newer than v1.5.1)")
+    except Exception as e: sys.exit(f"DOWNLOAD_FAILED tags: {e}")
+    if not tags: sys.exit(f"REPO_PRIVATE_OR_MISSING: {REPO} has no release tag")
+    tag = max(tags, key=vt)
+    try:
+        with api(f"releases/tags/{tag}") as r: return {**json.loads(r.read()), "tag_name": tag}
+    except Exception: return {"tag_name": tag, "published_at": "", "body": None}  # a tag with no GitHub release: no notes
 # The three places t3-install-tools names its release: written once, used to set them (pin_fix) and to blank them (unpin).
-PIN_RE, PINNED_RE, PINS_RE = re.compile(r'(?<=REPO = "Deepusleepy/t3-tots"; )PIN = "[^"]*"'), re.compile(r"PINNED = \{\n.*?\n\}", re.S), re.compile(r"pins release `v[0-9][^`]*`")
+PIN_RE, PINNED_RE, PINS_RE = re.compile(r'(?<=REPO = "renemifsud/t3-tots"; )PIN = "[^"]*"'), re.compile(r"PINNED = \{\n.*?\n\}", re.S), re.compile(r"pins release `v[0-9][^`]*`")
 def pin_fix(t, m, tag):  # make t3-install-tools pin <tag> and its manifest hashes, so the synced skill matches the box
     rows = ",\n".join(f' "{f["path"]}": ["{f["dest"]}", "{f["sha256"]}"]' for f in tools(m))
     t = PIN_RE.sub(lambda _: f'PIN = "{tag}"', t, count=1); t = PINNED_RE.sub(lambda _: "PINNED = {\n" + rows + "\n}", t, count=1)
@@ -358,7 +368,6 @@ def skills(tag, write=False, show=None, placeholders=False, base=None, base_src=
     if state: save_state({s: r for s, r in state.items() if s in live})
 cmd = args[0] if args else "box"
 if cmd == "box":
-    vt = lambda v: tuple(int(x) for x in re.findall(r"\d+", v)[:3])
     cur = (DST / "VERSION").read_text().strip() if (DST / "VERSION").exists() else ""
     # An update installs the new tools first and this script last. Until it is replaced (for example while the owner still
     # has to answer about their edit of t3-install-tools), it must not put its own older release back.
@@ -464,11 +473,11 @@ else: print(__doc__)
 
 ## Private repo
 The box can't download from a private repo. Pick the first option that works:
-1. A computer where `gh auth status` shows a signed-in account with access: run `gh release download <tag> -R Deepusleepy/t3-tots --archive tar.gz -D <temp folder>` there and unpack it. It holds one folder named for the tag without its leading `v` (`v1.4.1` unpacks to `t3-tots-1.4.1`). CopyToBox that folder with `box_path` set to `/workspace/uploads/<folder>` (for `v1.4.1`, `/workspace/uploads/t3-tots-1.4.1`), then run `python3 /workspace/t3tots_fetch.py box --from /workspace/uploads/<folder>`. The pinned hashes still decide what gets installed.
+1. A computer where `gh auth status` shows a signed-in account with access: run `gh release download <tag> -R renemifsud/t3-tots --archive tar.gz -D <temp folder>` there (a tag with no GitHub release: `gh api repos/renemifsud/t3-tots/tarball/<tag> > t3-tots.tar.gz`, which unpacks to a folder named for the commit; CopyToBox that one) and unpack it. It holds one folder named for the tag without its leading `v` (`v1.4.1` unpacks to `t3-tots-1.4.1`). CopyToBox that folder with `box_path` set to `/workspace/uploads/<folder>` (for `v1.4.1`, `/workspace/uploads/t3-tots-1.4.1`), then run `python3 /workspace/t3tots_fetch.py box --from /workspace/uploads/<folder>`. The pinned hashes still decide what gets installed.
 2. A local checkout of the repo at that tag: CopyToBox it the same way and use `--from`.
 3. For computers: `python3 /workspace/t3tots_fetch.py emit <os> '<tools folder>' --gh` prints an install command that downloads with `gh api` instead of the public URL. It needs `gh` signed in on that computer. Otherwise use step 3 of "Install on a computer".
 
-`check` can't see a private repo's releases from the box. Run `gh release view -R Deepusleepy/t3-tots --json tagName,publishedAt,body` on a computer with `gh` instead.
+`check` can't see a private repo's tags from the box. Run `gh api repos/renemifsud/t3-tots/tags --jq '.[].name'` on a computer with `gh` instead and take the newest (`v1.5.1-t3say.2` is newer than `v1.5.1`), then `gh release view <tag> -R renemifsud/t3-tots --json body` for its notes if it has a release.
 
 ## Install on a computer
 Files per OS come from `manifest.json` (`targets`; names below are installed names): every computer gets `t3q.py`, `t3ctl`, `t3listen`, `thread-match.js`, `export.js`, `survey.js`, `cleanup/scan.py`; macOS and Linux also `t3say`; Windows also `t3ctl.cmd` and `t3listen.cmd`; macOS also `t3ui` + `ui-*.applescript`. `make_report.py` and `report.py` stay on the box.
@@ -481,7 +490,7 @@ Files per OS come from `manifest.json` (`targets`; names below are installed nam
 Grok Bot keeps the t3-* skills as live skills; "Update T3 Tots" below keeps them on the same release as the scripts. `python3 /workspace/t3tots_fetch.py skills [tag]` compares them read-only (default tag: latest release). Another agent on a computer (Claude Code, Codex, Cursor and so on) gets them with `node t3ctl skills install --to <its skills folder>`, run from a repo checkout or an unpacked release (see the repo README).
 
 ## README
-Create `README.md` in the tools folder if it's missing (keep the user's edits otherwise). Write it for that computer's OS only: what the folder is (T3 Tots helper scripts from github.com/Deepusleepy/t3-tots), the installed version, token issued yes/no with date and 90-day expiry, how to revoke, and that deleting the folder removes T3 Tots from this computer. On updates, change only the version line.
+Create `README.md` in the tools folder if it's missing (keep the user's edits otherwise). Write it for that computer's OS only: what the folder is (T3 Tots helper scripts from github.com/renemifsud/t3-tots), the installed version, token issued yes/no with date and 90-day expiry, how to revoke, and that deleting the folder removes T3 Tots from this computer. On updates, change only the version line.
 - macOS/Linux: commands as `./t3ctl` and `python3 t3q.py`; revoke with `~/.t3/bin/t3 auth session list`, then `~/.t3/bin/t3 auth session revoke <id>`; remove by moving the folder to the Trash. Mention `t3ui` only on macOS.
 - Windows: commands as `node t3ctl` and `py -3 t3q.py` (the `.cmd` wrappers drop double quotes); revoke with `%USERPROFILE%\.t3\bin\t3.cmd auth session list`, then `... revoke <id>`; remove by deleting the folder to the Recycle Bin in Explorer. No `chmod`, no `t3ui`, no Mac test threads.
 

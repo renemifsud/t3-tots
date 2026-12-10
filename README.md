@@ -37,25 +37,18 @@ Install from a release tag, not from `main`. Every file is checked against that 
 
 **Grok Bot.** Skills are built in. Say "set up T3 Tots". After your yes it installs the tools on each computer. The template card starts as a geometric mark. On first setup the official face from [`assets/avatar.png`](assets/avatar.png) is set at the opening, before install, when that download works.
 
-**Other agents** (Claude Code, Codex, Cursor, Hermes). Download a release or clone the tag, then install the skills:
+This is the fork `renemifsud/t3-tots` (of `Deepusleepy/t3-tots`). Its tags (`v1.5.1-t3say.N`) have no GitHub release; the newest tag: `gh api repos/renemifsud/t3-tots/tags --jq '.[].name'`.
+
+**Other agents** (Claude Code, Codex, Cursor, Hermes). Clone the tag, then install the skills:
 
 ```sh
-gh release download -R Deepusleepy/t3-tots --archive tar.gz
-tar xzf t3-tots-*.tar.gz && cd t3-tots-*/
-node tools/t3ctl skills install --to ~/.claude/skills --dry-run
-node tools/t3ctl skills install --to ~/.claude/skills
-```
-
-Clone the same tag:
-
-```sh
-git clone --branch <tag> --depth 1 https://github.com/Deepusleepy/t3-tots.git
+git clone --branch <tag> --depth 1 https://github.com/renemifsud/t3-tots.git
 cd t3-tots
 node tools/t3ctl skills install --to ~/.claude/skills --dry-run
 node tools/t3ctl skills install --to ~/.claude/skills
 ```
 
-Windows: `gh release download -R Deepusleepy/t3-tots --archive zip`, expand, then `--to "$env:USERPROFILE\.claude\skills"`.
+Windows: the same clone, then `--to "$env:USERPROFILE\.claude\skills"`.
 
 Skill folders: Claude Code `~/.claude/skills`, Codex `~/.agents/skills`, Cursor `~/.cursor/skills`, Hermes `~/.hermes/skills` (same paths under `%USERPROFILE%` on Windows). Install into one folder only. Cursor also loads the other three, so a second copy is listed twice.
 
@@ -162,6 +155,7 @@ One listener can send to several bots. The main bot is the webhook from `setup`,
 ```sh
 node t3listen bot add site --project "my-site"            # paste that bot's webhook URL, then its Authorization line
 node t3listen bot add alerts --events failed              # failures from every project (--everything for a full second copy)
+node t3listen bot add notes --events none                 # no events at all: only the t3say messages a project may send it
 node t3listen unsubscribe main --project "my-site"        # the main bot stops getting my-site
 node t3listen unsubscribe main --events finished,cancelled
 node t3listen subscribe main --project "my-site"          # undo
@@ -176,7 +170,8 @@ node t3listen bot remove site
 - A running listener picks a change up within a few seconds. Nothing needs reinstalling. A file it cannot read is ignored, and the bots and rules from before stay.
 - Each bot has its own rate-limit pause, run-end limit, summary and retries. An event for another bot is saved in that bot's own list first and sent in its own order, so a bot that is slow, refusing or over its limit never holds up another, and a restart loses nothing.
 - A question's close goes to the bots its opening went to. Events carry `projectId` next to `project`.
-- In `listen.json` this is `"main": { "skip": [...] }` and `"bots": { "<name>": { "url", "headers", "only": [...], "skip": [...] } }`. Each rule is `{ "projects": [{ "id", "title" }], "events": [...] }` with either part optional. A bot gets an event unless it has `only` rules and none matches, or a `skip` rule matches.
+- A bot added with `--events none` gets no events, only t3say messages; `bots` and `status` show `gets no events (t3say messages only)`. Subscribing it to something later gives it those events.
+- In `listen.json` this is `"main": { "skip": [...] }` and `"bots": { "<name>": { "url", "headers", "only": [...], "skip": [...], "noEvents": true } }`. Each rule is `{ "projects": [{ "id", "title" }], "events": [...] }` with either part optional. A bot gets an event unless it has `only` rules and none matches, or a `skip` rule matches.
 
 ### Messages from threads: t3say (optional, macOS and Linux)
 
@@ -185,6 +180,7 @@ An agent in a T3 thread can send one message on purpose to a bot, for example to
 ```sh
 node ~/t3-tots/t3say --bot site 'The migration is done; please check the dashboard.'
 echo 'longer text' | node ~/t3-tots/t3say --bot site
+node ~/t3-tots/t3say --bot site -- '--help is a word here'   # after --, every word is message
 ```
 
 The thread never sees the bot's webhook URL or key. `t3say` reads no `listen.json` and no token: it writes one line to `say.sock`, a private socket (mode 0600) of the `t3listen` running from the same folder. The listener checks the request and does the POST. `t3say` prints `OK: sent to "site" (HTTP 200) [<eventId>]`, or `CODE: plain words`.
@@ -195,14 +191,17 @@ Nobody may send until you allow it. Allow it per project and bot, in the tools f
 node t3listen say allow site --project "my-site"    # threads in my-site may message the bot "site" ("main" is the main bot)
 node t3listen say                                   # who may message whom, and the limits
 node t3listen say deny site --project "my-site"     # take it back
+node t3listen say running off --project "my-site"  # idle threads in my-site may send too (on = only running ones)
+node t3listen say running default --project "my-site"   # back to the machine-wide default
+node t3listen say running off                      # the machine-wide default (on unless you change it)
 ```
 
-- The listener asks T3 for the thread (`T3CODE_THREAD_ID`, which T3 Code sets for its agents). The title and project in the event come from T3, not from the caller. By default only a thread with a run in progress may send.
-- Limits: 2000 characters; 3 messages a minute and 20 an hour from one thread; 10 a minute from the computer. A refused or failed POST still counts, and it is not tried again.
+- The listener asks T3 for the thread (`T3CODE_THREAD_ID`, which T3 Code sets for its agents). The title and project in the event come from T3, not from the caller. By default only a thread with a run in progress may send. `say running` changes that for the computer, or for one project; `say` and `status` show each project's setting. A project that loses its last bot (`say deny`, `bot remove`) loses its own setting too.
+- Limits: 2000 characters; 3 messages a minute and 20 an hour from one thread; 10 a minute from the computer. Every request counts, a refused one too, before T3 is asked. A failed POST is not tried again.
 - The event: `event` `thread.message`, `kind` `message`, `machine`, `threadId`, `title`, `project`, `projectId`, `bot`, `message` (the text, redacted like every event), `text` (a ready chat line), `sentAt`, `eventId`. It skips subscriptions and filters: it goes to the one bot named.
 - Errors: `USAGE`, `NO_THREAD`, `BAD_BOT`, `EMPTY`, `TOO_LONG`, `NO_SUCH_BOT`, `NOT_RUNNING`, `NOT_ALLOWED`, `RATE_LIMITED`, `LISTENER_OFF`, `T3_NOT_REACHABLE`, `WEBHOOK_REJECTED` (the HTTP status only, never the webhook's reply), `WEBHOOK_UNREACHABLE`, `TIMEOUT`. Exit 0 sent, 1 not sent, 2 usage.
 - The log gets one line per request: the event id, the end of the thread id, the bot and the HTTP status or error code. Never the text, the URL or the key.
-- In `listen.json` this is `"say": { "projects": { "<project id>": ["site", "main"] }, "maxChars": 2000, "perThreadPerMinute": 3, "perThreadPerHour": 20, "machinePerMinute": 10, "requireRunning": true }`. A change is picked up within a few seconds. `bot remove` also takes that bot out of `say`.
+- In `listen.json` this is `"say": { "projects": { "<project id>": ["site", "main"] }, "maxChars": 2000, "perThreadPerMinute": 3, "perThreadPerHour": 20, "machinePerMinute": 10, "requireRunning": true, "running": { "<project id>": false } }`. `running` is optional. A change is picked up within a few seconds. `bot remove` also takes that bot out of `say`.
 - What it guards against: a key in a thread's command line, environment, output or log. It is not a wall against a hostile agent running as the same user, which can still read `listen.json` itself. Windows: not yet (no unix socket).
 
 ## T3's own MCP (optional)

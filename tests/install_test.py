@@ -55,8 +55,8 @@ class Fetcher(unittest.TestCase):
                          "t3-install-tools pins differ from manifest.json: re-pin the fetcher, then run scripts/sync-skills")
         started = (ROOT / "skills" / "t3-getting-started" / "SKILL.md").read_text(encoding="utf-8")
         self.assertTrue(started.isascii(), "t3-getting-started must stay ASCII (no em dashes)")
-        url = f"https://raw.githubusercontent.com/Deepusleepy/t3-tots/{pin}/assets/avatar.png"
-        fallback = "https://raw.githubusercontent.com/Deepusleepy/t3-tots/v1.4.34/assets/avatar.png"
+        url = f"https://raw.githubusercontent.com/renemifsud/t3-tots/{pin}/assets/avatar.png"
+        fallback = "https://raw.githubusercontent.com/renemifsud/t3-tots/v1.4.34/assets/avatar.png"
         self.assertIn(url, started, "t3-getting-started must try the pinned-release avatar first")
         self.assertIn(fallback, started)
         if url != fallback:
@@ -84,6 +84,28 @@ class Fetcher(unittest.TestCase):
         self.assertIn("T3 Tots weekly update", listed)
         install = (ROOT / "skills" / "t3-install-tools" / "SKILL.md").read_text(encoding="utf-8")
         self.assertIn("## Weekly update run", install, "the T3 Tots weekly update routine needs its section in t3-install-tools")
+
+    def test_a_newer_fork_tag_counts_as_newer(self):
+        # the box keeps tools that are newer than the pin, and puts the pin back over older ones
+        base, n = re.match(r"(v\d+\.\d+\.\d+)(?:-t3say\.(\d+))?$", MANIFEST["version"]).groups()
+        for cur, kept in ((f"{base}-t3say.{int(n or 0) + 1}", True), ("v1.4.34", False)):
+            self.dst.mkdir(exist_ok=True); (self.dst / "VERSION").write_text(cur + "\n")
+            r = run(self.f, "box", "--from", str(ROOT), dst=self.dst); self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+            self.assertEqual("newer than this script's pin" in r.stdout, kept, f"{cur}: {r.stdout}")
+        # check takes the newest tag of the repo by version, not the first the API lists (it sorts by name)
+        import http.server, threading
+        tags = ["v1.5.1", "v1.5.1-t3say.3", "v1.5.1-t3say.2", "v1.4.34", "not-a-release"]
+        class H(http.server.BaseHTTPRequestHandler):
+            def do_GET(s):
+                body = {"/api/tags?per_page=100": json.dumps([{"name": t} for t in tags]), "/raw/manifest.json": json.dumps({"version": "x", "files": []})}.get(s.path)
+                s.send_response(200 if body else 404); s.end_headers(); s.wfile.write((body or "").encode())
+            log_message = lambda *a: None
+        srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), H); threading.Thread(target=srv.serve_forever, daemon=True).start()
+        try:
+            u = f"http://127.0.0.1:{srv.server_address[1]}"
+            r = run(self.f, "check", dst=self.dst, env={"T3TOTS_API_BASE": u + "/api/", "T3TOTS_RAW_BASE": u + "/raw/", "T3TOTS_LIVE_SKILLS": str(self.tmp / "none")})
+        finally: srv.shutdown()
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr); self.assertIn("latest v1.5.1-t3say.3", r.stdout)
 
     def test_box_install_is_flat_and_verified(self):
         r = run(self.f, "box", "--from", str(ROOT), dst=self.dst)
@@ -745,7 +767,7 @@ class SkillSync(unittest.TestCase):
         self.release(self.tmp / "next", "v9.9.9", dict(self.now))
         self.skills("--write", tag="v9.9.9", src=self.tmp / "next")
         body = json.loads((self.sync / "v9.9.9" / "t3-install-tools.json").read_text())["body"]
-        self.assertIn('Remember PIN = "local-only".', body); self.assertIn('REPO = "Deepusleepy/t3-tots"; PIN = "v9.9.9"', body)
+        self.assertIn('Remember PIN = "local-only".', body); self.assertIn('REPO = "renemifsud/t3-tots"; PIN = "v9.9.9"', body)
 
     def test_the_placeholder_hint_names_the_installed_release_not_a_newer_one_being_checked(self):
         box = self.tmp / "box"; box.mkdir(); (box / "VERSION").write_text(self.ver + "\n")
