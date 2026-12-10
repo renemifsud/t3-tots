@@ -682,7 +682,10 @@ async function sayThread(id) { // -> { title, projectId, project, running } or n
   const ep = endpoint(); if (!ep || !ep.token) throw new Error("no T3");
   const p = await threadSnap(ep, id); if (!p) return null;
   const t = p.thread || {};
-  return { title: t.title || id, projectId: t.projectId || null, project: meta.projects.get(t.projectId) || null, running: isActive(t) };
+  // the thread projection has no run state (status, activeRunId); only the shell snapshot's thread list has it
+  const r = await fetch(`${ep.base}/api/orchestration/shell`, { headers: ep.H, signal: AbortSignal.timeout(20000) }); if (!r.ok) throw new Error(`shell fetch HTTP ${r.status}`);
+  const live = ((await r.json()).threads || []).find((x) => x.id === id);
+  return { title: t.title || id, projectId: t.projectId || null, project: meta.projects.get(t.projectId) || null, running: isActive(live) };
 }
 const sayLimits = sayLimiter();
 async function sayHandle(req, { config = C, threadInfo = sayThread, limiter = sayLimits, send = post, now = Date.now } = {}) {
