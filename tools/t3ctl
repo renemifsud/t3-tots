@@ -53,7 +53,7 @@ function args(a = process.argv.slice(3)) { const o = {}, stray = []; Object.defi
 // flags that always take a value; "--from --to dir" must not read as --from=true
 const VALUE_FLAGS = new Set(["thread", "project", "prompt", "prompt-file", "model", "effort", "title", "mode", "attach", "timeout", "from", "to", "only", "text", "pick", "answers",
   "decision", "request", "query", "q", "limit", "last", "number", "repo", "state", "stall-min", "until", "every", "at", "days", "id", "subagent", "edit", "move", "before", "steer",
-  "run", "provider", "turn", "reason", "label", "chars", "runtime", "worktree", "include", "enable", "disable", "delete", "copy", "started", "answered", "unanswered"]);
+  "run", "provider", "turn", "reason", "label", "chars", "runtime", "worktree", "include", "enable", "disable", "delete", "copy", "started", "answered", "unanswered", "bot"]);
 function missingValue(o, cmd) { // --cancel takes a run id only for queue; elsewhere it is a switch
   return Object.keys(o).find((k) => o[k] === true && (VALUE_FLAGS.has(k) || (k === "cancel" && cmd === "queue"))); }
 async function get(p) {
@@ -426,6 +426,57 @@ function addStarted(threadId) {
     try { fs.writeFileSync(t, json); fs.renameSync(t, STARTED); } catch { fs.writeFileSync(STARTED, json); fs.rmSync(t, { force: true }); } // Windows: rename can hit a brief lock
   });
 }
+// --- bot threads: the " [bot: <slug>]" title suffix, and the ledger of what t3ctl sent (t3listen's per-turn auto-settle) ---
+// A thread a bot starts carries " [bot: <slug>]" at the end of its title. --bot names the slug; else a "bot-name" file next to
+// t3ctl; else the folder name: t3-tots -> t3-tots, t3-<name> -> <name>, t3-cockpit -> none (Cockpit threads get no suffix).
+const BOT_SUFFIX = /\[bot:\s*[a-z0-9-]+\]$/i;
+const botSlug = (s) => String(s || "").toLowerCase().replace(/[^a-z0-9-]+/g, "-").replace(/-{2,}/g, "-").replace(/^-+|-+$/g, "");
+function defaultBotSlug(dir = __dirname, read = (f) => fs.readFileSync(f, "utf8")) {
+  let named = ""; try { named = botSlug(read(path.join(dir, "bot-name")).trim()); } catch {}
+  if (named) return named;
+  const base = path.basename(dir).toLowerCase();
+  if (base === "t3-cockpit") return null;
+  if (base === "t3-tots") return "t3-tots";
+  const m = base.match(/^t3-(.+)$/); return (m && botSlug(m[1])) || null;
+}
+function resolveBotSlug(bot, dir = __dirname, read) {
+  if (bot === undefined) return defaultBotSlug(dir, read);
+  const s = botSlug(bot); if (!s) throw new Error("USAGE: --bot needs a name made of letters, digits or - (for example --bot goku). Nothing was sent.");
+  return s;
+}
+// deriveTitle: a short title from the prompt's first non-empty line (no markdown marker), cut at a word near 60 characters
+function deriveTitle(prompt, max = 60) {
+  const line = String(prompt || "").split(/\r?\n/).map((l) => l.replace(/^\s*(?:#+|[-*>]|\d+[.)])\s+/, "").replace(/\s+/g, " ").trim()).find(Boolean) || "";
+  if (line.length <= max) return line;
+  const cut = line.slice(0, max), sp = cut.lastIndexOf(" ");
+  return (sp > max / 2 ? cut.slice(0, sp) : cut).replace(/[\s,;:.\-]+$/, "");
+}
+// threadTitle: the title and generateTitle that `new` sends. With a bot slug (not "cockpit") the title always ends with the suffix,
+// a leftover "Grok: " prefix is dropped, and T3 doesn't generate a title (that would drop the suffix).
+function threadTitle(title, prompt, slug) {
+  if (!slug || slug === "cockpit") return { title: title || prompt.slice(0, 60), generateTitle: !title };
+  const t = String(title || deriveTitle(prompt)).replace(/^\s*Grok:\s*/i, "").trim();
+  return { title: BOT_SUFFIX.test(t) ? t : t ? `${t} [bot: ${slug}]` : `[bot: ${slug}]`, generateTitle: false };
+}
+// bot-sends.json: the ids (short sha256) of the messages t3ctl sent with `new` and `send`, kept 30 days. t3listen reads it to tell
+// a bot's follow-up from the user typing in a "[bot: <slug>]" thread: T3 marks both createdBy "user". One file per OS user, shared by
+// every tools folder (~/t3-tots, ~/t3-<bot>), so it lives in ~/.t3-tots. T3TOTS_BOT_SENDS moves it (tests).
+const BOT_SENDS = process.env.T3TOTS_BOT_SENDS || path.join(HOME, ".t3-tots", "bot-sends.json"), BOT_SENDS_KEPT = 20000;
+const sendKey = (id) => crypto.createHash("sha256").update(String(id)).digest("hex").slice(0, 16);
+function recordBotSend(messageId, file = BOT_SENDS, now = Date.now()) {
+  fs.mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 });
+  withFileLock(file, () => {
+    let m = {}; try { m = JSON.parse(fs.readFileSync(file, "utf8")) || {}; } catch {}
+    if (typeof m !== "object" || Array.isArray(m)) m = {};
+    m[sendKey(messageId)] = new Date(now).toISOString();
+    const cut = now - 30 * 864e5, kept = Object.entries(m).filter(([, at]) => Date.parse(at) > cut).sort((a, b) => Date.parse(b[1]) - Date.parse(a[1])).slice(0, BOT_SENDS_KEPT);
+    const json = JSON.stringify(Object.fromEntries(kept)), t = `${file}.${process.pid}.part`;
+    try { fs.writeFileSync(t, json, { mode: 0o600 }); fs.renameSync(t, file); } catch { fs.writeFileSync(file, json, { mode: 0o600 }); fs.rmSync(t, { force: true }); }
+  });
+}
+function noteBotSend(messageId) { // never stops a send: an unrecorded send only means t3listen won't auto-settle that thread
+  try { recordBotSend(messageId); } catch (e) { console.log(`note: couldn't record this send in ${BOT_SENDS} (${e.message}); t3listen will treat it as the user's own message and stop auto-settling this thread`); }
+}
 // record: notes on this computer a thread T3 Tots started through T3's MCP, so reports and auto-resume treat it like one
 // started with `t3ctl new`. Needs no T3 and no token.
 function recordCmd(o) {
@@ -460,6 +511,7 @@ async function printPr(ref) {
 }
 async function sendText(t, text, { queue = false, attachments = [], verify = true } = {}) {
   const busy = !!t.activeRunId, messageId = uuid();
+  noteBotSend(messageId); // before the send: t3listen may see the turn end before this returns
   await rpc("orchestration.dispatchCommand", { type: "message.dispatch", createdBy: "user", creationSource: "web", commandId: uuid(), threadId: t.id, messageId,
     text, attachments, dispatchMode: !busy ? { type: "start_immediately" } : queue ? { type: "queue_after_active" } : { type: "steer_active", targetRunId: t.activeRunId } });
   console.log(`sent to ${t.id}  "${t.title}"${busy ? (queue ? " (queued after current run)" : " (steered into the running run)") : ""}`);
@@ -577,12 +629,13 @@ const main = async () => {
   else if (cmd === "threads") { const s = await shell(); let ts = s.threads; if (o.project !== undefined) { const p = await findProject(o.project); ts = ts.filter((t) => t.projectId === p.id); } if (o.main) { const started = startedIds(); ts = ts.filter((t) => isMainThread(t, started)); } const top = ts.sort((a, b) => b.updatedAt.localeCompare(a.updatedAt)).slice(0, +o.limit || 15);
     const ps = await Promise.all(top.map((t) => thread(t.id).then((r) => r.projection, () => null))); top.forEach((t, i) => console.log(threadLine(t, ps[i]))); }
   else if (cmd === "new") {
-    const prompt = promptOf(o); if (!o.project || !prompt) throw new Error("usage: new --project <path|name|id> (--prompt <text> | --prompt-file <path>) [--model m] [--effort e] [--title t] [--mode plan] [--worktree base-branch] [--wait [--timeout seconds]]");
+    const prompt = promptOf(o); if (!o.project || !prompt) throw new Error("usage: new --project <path|name|id> (--prompt <text> | --prompt-file <path>) [--model m] [--effort e] [--title t] [--bot slug] [--mode plan] [--worktree base-branch] [--wait [--timeout seconds]]");
+    const { title, generateTitle } = threadTitle(o.title ? String(o.title) : "", prompt, resolveBotSlug(o.bot));
     const p = await findProject(o.project); const s0 = await shell(); const sel = modelSel(o, p.defaultModelSelection || recentSel(s0, p.id) || recentSel(s0), s0);
-    const title = o.title || prompt.slice(0, 60);
-    const res = await rpc("orchestration.launchThread", { commandId: uuid(), creationSource: "web", projectId: p.id, title, generateTitle: !o.title,
+    const messageId = uuid(), attachments = await uploadImages(o.attach); noteBotSend(messageId);
+    const res = await rpc("orchestration.launchThread", { commandId: uuid(), creationSource: "web", projectId: p.id, title, generateTitle,
       modelSelection: sel, runtimeMode: o.runtime || "full-access", interactionMode: o.mode === "plan" ? "plan" : "default", workspaceStrategy: workspaceOf(o),
-      initialMessage: { messageId: uuid(), text: prompt, attachments: await uploadImages(o.attach) } });
+      initialMessage: { messageId, text: prompt, attachments } });
     try { addStarted(res.threadId); } catch (e) { console.log(`note: couldn't record the new thread for auto-resume (${e.message}); fix with: t3ctl record --started ${res.threadId}`); }
     console.log(`thread ${res.threadId}  project=${p.title}  model=${JSON.stringify(sel)}`); DELIVERED = `thread ${res.threadId} was started`;
     if (o.wait) { const t = await wait(res.threadId, +o.timeout || 300); console.log(`title: ${t.title}  status: ${t.status}`); await printLast(res.threadId, 2); }
@@ -738,7 +791,7 @@ const main = async () => {
     const tmp = `${sf}.${process.pid}.tmp`; fs.writeFileSync(tmp, JSON.stringify(st, null, 1)); fs.renameSync(tmp, sf);
     if (o.json) { if (out.length) console.log(JSON.stringify({ changes: out, threads: snaps.map(({ reply, ...x }) => x) })); return; }
     for (const e of out) console.log(`${e.kind}  "${e.title}"  ${e.text}`); }
-  else console.log("t3ctl record --started threadId   (after starting a thread through T3's MCP)\nt3ctl projects | models | threads [--project p] [--main] [--limit n] | new --project p --prompt t [--title x] [--model m --effort e] [--runtime approval-required/auto-accept-edits/auto/full-access] [--mode plan] [--worktree base-branch] [--wait [--timeout seconds]] | send --thread id|title --prompt t [--wait [--timeout seconds]] [--queue] | queue --thread t [--steer runId|all | --cancel runId|all] | read --thread id|title [--last N] | settle|unsettle --thread t | archive|unarchive --thread t | rename --thread t --title x | interrupt --thread t [--hold] | status --thread t [--json] | pending --thread t [--json] | answer --thread t [--request id] (--pick label | --text txt | --answers json | --decision accept|decline|... [--user-approved] [--redirect]) | diff --thread t | files --thread t [--last-turn] [--copy no] [--include path,path] | limits [--json] | snooze --thread t --until +2h|HH:MM|ISO | unsnooze --thread t | queue --thread t (--resume | --edit runId --text x | --move runId [--before runId|end | --first]) | model --thread t [--model m] [--effort e] [--provider p] | search --query q [--limit n] | tasks [--upsert ... [--prompt-file f] | --enable id | --disable id | --run id | --delete id --yes] | prs --project p [--state open] | pr --thread t [--number n] [--all] | pr --project p --repo o/r --number n | fork --thread t [--run runId] [--title x] | stop --thread t | subtasks --thread t [--all] | subagent-stop --thread t --subagent id | resume-at-reset --thread t [--cancel] | snooze-until-reset --thread t [--cancel] | watch --thread a[,b] [--state file] [--stall-min 20] [--json] | new/send ... --attach img1.png,img2.jpg | new/send ... --prompt-file p.md | send ... --no-verify | skills [list] [--from dir] [--to dir] | skills install --to dir [--from dir] [--only a,b] [--dry-run] [--force]");
+  else console.log("t3ctl record --started threadId   (after starting a thread through T3's MCP)\nt3ctl projects | models | threads [--project p] [--main] [--limit n] | new --project p --prompt t [--title x] [--bot slug] [--model m --effort e] [--runtime approval-required/auto-accept-edits/auto/full-access] [--mode plan] [--worktree base-branch] [--wait [--timeout seconds]] | send --thread id|title --prompt t [--wait [--timeout seconds]] [--queue] | queue --thread t [--steer runId|all | --cancel runId|all] | read --thread id|title [--last N] | settle|unsettle --thread t | archive|unarchive --thread t | rename --thread t --title x | interrupt --thread t [--hold] | status --thread t [--json] | pending --thread t [--json] | answer --thread t [--request id] (--pick label | --text txt | --answers json | --decision accept|decline|... [--user-approved] [--redirect]) | diff --thread t | files --thread t [--last-turn] [--copy no] [--include path,path] | limits [--json] | snooze --thread t --until +2h|HH:MM|ISO | unsnooze --thread t | queue --thread t (--resume | --edit runId --text x | --move runId [--before runId|end | --first]) | model --thread t [--model m] [--effort e] [--provider p] | search --query q [--limit n] | tasks [--upsert ... [--prompt-file f] | --enable id | --disable id | --run id | --delete id --yes] | prs --project p [--state open] | pr --thread t [--number n] [--all] | pr --project p --repo o/r --number n | fork --thread t [--run runId] [--title x] | stop --thread t | subtasks --thread t [--all] | subagent-stop --thread t --subagent id | resume-at-reset --thread t [--cancel] | snooze-until-reset --thread t [--cancel] | watch --thread a[,b] [--state file] [--stall-min 20] [--json] | new/send ... --attach img1.png,img2.jpg | new/send ... --prompt-file p.md | send ... --no-verify | skills [list] [--from dir] [--to dir] | skills install --to dir [--from dir] [--only a,b] [--dry-run] [--force]");
 };
-if (require.main !== module) module.exports = { addStarted, startedIds, WRITE_TAGS, READ_CMDS, oneById, skillHash, args, missingValue, pickThread, pickProject, outPath, insideProject, modelSel, workspaceOf, sensitivePath, sensitiveName, SENSITIVE_NAME, isMainThread, limitLine, localT, tzName, isSettled, threadLine, decodeText, approvalAllowed, redirectText, deliveryOf, stallHint, watchSnap, watchDiff, pendingOf, requestInfo, parseWhen, parseEvery, buildAnswer, matchOption };
+if (require.main !== module) module.exports = { botSlug, defaultBotSlug, resolveBotSlug, deriveTitle, threadTitle, recordBotSend, sendKey, BOT_SUFFIX, addStarted, startedIds, WRITE_TAGS, READ_CMDS, oneById, skillHash, args, missingValue, pickThread, pickProject, outPath, insideProject, modelSel, workspaceOf, sensitivePath, sensitiveName, SENSITIVE_NAME, isMainThread, limitLine, localT, tzName, isSettled, threadLine, decodeText, approvalAllowed, redirectText, deliveryOf, stallHint, watchSnap, watchDiff, pendingOf, requestInfo, parseWhen, parseEvery, buildAnswer, matchOption };
 else main().catch((e) => { const m = String(e.message).match(/"message":"([^"]{3,300})"/); const msg = m && /^\[\{"_tag":"Fail"/.test(e.message) ? m[1] : e.message; console.error(/^[A-Z][A-Z0-9_]{3,}[: (]/.test(msg) ? msg : `error: ${msg}`); writeState(); process.exit(1); });

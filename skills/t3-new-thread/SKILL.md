@@ -25,6 +25,8 @@ Follow the t3-tots-rules skill (skills/t3-tots-rules/SKILL.md), including "Sendi
 - Add `--queue` only when the user wants the follow-up to wait for the run to end.
 - Leave out `--wait` for long coding tasks, say it's running, and offer t3-watch.
 - `t3ctl new` records the thread in `started-here.json`, so t3listen arms Resume at reset if the thread later stops on a usage limit.
+- Bot threads end their title with ` [bot: <slug>]`, for example `Fix nginx config [bot: goku]`. `t3ctl new` adds it: `--bot <slug>`, else the `bot-name` file in the tools folder, else the folder name (`t3-tots` gives `t3-tots`, `t3-<name>` gives `<name>`, `t3-cockpit` gives none). Don't start a title with `Grok: `; t3ctl drops that old prefix. Without `--title` the title comes from the prompt's first line. Starting a thread through MCP: write the suffix in the title yourself.
+- When a `[bot: <slug>]` thread's turn completes cleanly, t3listen settles it. Once the user writes in that thread, it is left to them. Send follow-ups with `t3ctl send` or MCP, so they don't count as the user's.
 
 ## Fallback on macOS
 Use the UI only when `t3ctl` ended with `WRITE_STATE: none` (nothing was sent) and the user is OK with T3 taking focus. After any other failure the message may already be in the thread or its queue: check with `t3ctl read` and `t3ctl queue` first, and never send it a second way while unsure. `t3ui new '<project search>' '<model search>' '<Low|Medium|High|Extra High|Max>' '<prompt>'` or `t3ui send '<exact sidebar title>' '<prompt>'`. Then check the result with `t3ctl read`. If macOS says the app isn't allowed assistive access, tell the user which app to allow in System Settings > Privacy & Security > Accessibility.

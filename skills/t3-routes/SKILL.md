@@ -63,6 +63,7 @@ Plain actions go straight through that computer's connector and open no skill: s
 - Send the user's words. Before a follow-up read the newest items (beforePosition above itemCount), so you don't repeat what is there.
 - Every change needs its own new clientRequestId. Keep it: a retry of that same change reuses it, and it is never reused for different content.
 - Start a thread in the runtime mode the user names, else the mode that project's threads run in (runtimeMode). Above this bot's level is a refusal: read t3-routes.
+- Title a thread you start `<title> [bot: <your bot name>]`.
 - After starting a thread, run `node t3ctl record --started <id>` from the tools folder on that computer. If it can't run commands now, add the id to "To record" and run it before the next report there.
 - Never approve, delete, unlink, or change projects, settings or environment preferences through MCP.
 - A bot made for some projects stays in them.

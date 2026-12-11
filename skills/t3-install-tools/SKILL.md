@@ -8,7 +8,7 @@ description: >-
   Not for updating T3 Code or dev tools (t3-update).
 ---
 
-Follow the t3-tots-rules skill (skills/t3-tots-rules/SKILL.md). Steps that use the box, ListMachines, routines, cards or SendToUser are Grok Bot only; other agents follow t3-tots-rules "Grok Bot only". The scripts live in the repo github.com/renemifsud/t3-tots (MIT), a fork of github.com/Deepusleepy/t3-tots; installs and updates come from the fork. This skill pins release `v1.5.1-t3say.3` by sha256, so a changed repo can't change what gets installed. Any mismatch installs nothing (`HASH_MISMATCH`). The same release also carries the t3-* skills, each listed with its sha256 in that tag's `manifest.json`; "Update T3 Tots" below brings scripts and live skills to one tag with one yes.
+Follow the t3-tots-rules skill (skills/t3-tots-rules/SKILL.md). Steps that use the box, ListMachines, routines, cards or SendToUser are Grok Bot only; other agents follow t3-tots-rules "Grok Bot only". The scripts live in the repo github.com/renemifsud/t3-tots (MIT), a fork of github.com/Deepusleepy/t3-tots; installs and updates come from the fork. This skill pins release `v1.5.1-t3say.4` by sha256, so a changed repo can't change what gets installed. Any mismatch installs nothing (`HASH_MISMATCH`). The same release also carries the t3-* skills, each listed with its sha256 in that tag's `manifest.json`; "Update T3 Tots" below brings scripts and live skills to one tag with one yes.
 
 The box copy needs no approval. Writing to a user's computer needs their yes; the one setup yes in t3-getting-started covers it. If a computer's t3ctl or t3listen hashes differ from the manifest because someone updated them locally ahead of a release, report that and don't install over them until a release pins them. Never touch the `token` file, `listen.json` or the other data files in the tools folder. Skill sync only reads and writes on the box (`/workspace/t3-tots-skill-sync/`) and changes only skills whose id starts with `t3-`; every other skill is left alone.
 
@@ -49,13 +49,13 @@ Installs tools only. Live Grok Bot skills are applied by the main agent with Upd
 other agents install skills with `t3ctl skills install`. The tools folder stays flat: each file
 goes to its manifest `dest` (tools/windows/t3ctl.cmd becomes t3ctl.cmd)."""
 import difflib, hashlib, json, os, pathlib, re, shutil, sys, time, unicodedata, urllib.error, urllib.request
-REPO = "renemifsud/t3-tots"; PIN = "v1.5.1-t3say.3"
+REPO = "renemifsud/t3-tots"; PIN = "v1.5.1-t3say.4"
 PINNED = {
  "tools/t3q.py": ["t3q.py", "12d29e79ae4db85a25ee89385255195bc1fd3680715065c55d2a91160ba7e023"],
  "tools/thread-match.js": ["thread-match.js", "4127b89c1a4235c970e02bf450d227402ed4bf6d98b927e148463c1352918113"],
- "tools/t3ctl": ["t3ctl", "a72400871c4ed86aece4712db083d9d01406248d87d48fd9785cf9047fc0028d"],
+ "tools/t3ctl": ["t3ctl", "6e55f25c8aba07db3b67292df71046d8af56b7ba087dae7fc21da12154e11ee6"],
  "tools/windows/t3ctl.cmd": ["t3ctl.cmd", "b53d3a36313f6d78c4feeba028823c836b3e64e3b42a5b33ea4a6fe73be30d6e"],
- "tools/t3listen": ["t3listen", "b583bbfaf28fe4812994d19470908c56277f07de42adcd8b80f4b41409575dd2"],
+ "tools/t3listen": ["t3listen", "4e4efc1c4dd6e46d61e253f0bf86ce89203abad94b2a420cbc38f06a551e6ea0"],
  "tools/windows/t3listen.cmd": ["t3listen.cmd", "2a818c7c0471268de6b065ac20e08ff849a6262d07752160ee651a29286abcf5"],
  "tools/t3say": ["t3say", "d94a7c3d3daa6975f5880576ee3e855893b529c70046f605fe3390ea90878352"],
  "tools/export.js": ["export.js", "666093930cf3f2cafa270e7859635d243e81e490d4d8fee4f89da8e1c522773b"],

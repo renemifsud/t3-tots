@@ -752,7 +752,7 @@ let pruned = Date.now();
 setInterval(() => { if (DRY || !C) return; if (Date.now() - pruned > 3600e3) { pruned = Date.now(); pruneFinished(); saveState(); } for (const b of bots.values()) b.retryRound().catch((err) => log("error:", err.message)); }, 60000).unref();
 
 // ---------- state: which requests the phone has been told about ----------
-let S = { sent: {}, finished: {}, failRepeat: {}, missed: newMissed(), pausedUntil: 0, bots: {} };
+let S = { sent: {}, finished: {}, failRepeat: {}, missed: newMissed(), pausedUntil: 0, bots: {}, botTakeover: {} };
 const RENAME_BUSY = ["EBUSY", "EPERM", "EACCES"]; // Windows won't replace a file another process has open (status, a backup, antivirus)
 function saveState() {
   if (DRY) return; const t = STATE + ".part"; fs.writeFileSync(t, JSON.stringify(S));
@@ -762,7 +762,8 @@ function saveState() {
   }
 }
 const known = new Map(); // threadId -> pendingRuntimeRequest.id last seen (null = none)
-const meta = { projects: new Map(), threads: new Map() };
+const meta = { projects: new Map(), threads: new Map(), projectInfo: new Map() };
+const noteProject = (p) => { meta.projects.set(p.id, p.title); meta.projectInfo.set(p.id, { title: p.title, slug: p.slug, workspaceRoot: p.workspaceRoot }); };
 const wanted = (r) => r.status === "pending" && !SKIP_KINDS.has(r.kind) && (r.kind === "user_input" || C.approvals) && (r.responseCapability || {}).type !== "not_resumable";
 
 // Requests T3 named that its thread data hasn't shown after several looks: request id -> { looks, timer }. A thread waiting on a
@@ -941,6 +942,74 @@ async function armResume(ep, threadId, run) { // -> { usageLimit, autoResumeSet,
     return { ...fields, autoResumeSet: true, resumeAt: resetAt, resumeAtLocal: localTime(resetAt) };
   } catch (err) { log(`usage limit in "${clean(t.title)}": couldn't arm resume-at-reset: ${err.message}`); return { ...fields, autoResumeSet: false, autoResumeNote: `arm failed: ${trim(err.message, 160)}` }; }
 }
+// ---------- auto-settle: a bot's thread is settled when its turn ends cleanly ----------
+// A thread whose title ends with "[bot: <slug>]" (t3ctl new adds it; a bot adds it when it starts one through MCP) gets
+// thread.settle when a turn ends with run status "completed" and nothing is left for anyone to do. Nothing else: never archive.
+// Never for slug "cockpit", or in a project autosettle.json "excludeProjects" names (title, slug or folder name; case, "-", "_" and spaces ignored). Once the user writes in the thread, it is theirs: never again (listen-state.json
+// "botTakeover"). Their message is a user message after the opening prompt that T3 marks createdBy other than "agent" (MCP sends and T3's
+// own notes are "agent") and that is not in bot-sends.json (t3ctl new/send record theirs there: T3 marks them createdBy "user" too).
+const BOT_TITLE = /\[bot:\s*([a-z0-9-]+)\]$/i, AUTOSETTLE = path.join(DIR, "autosettle.json");
+const excludedProjects = () => { const c = readJSON(AUTOSETTLE, {}) || {}; return Array.isArray(c.excludeProjects) ? c.excludeProjects.map(String) : []; };
+const BOT_SENDS = process.env.T3TOTS_BOT_SENDS || path.join(HOME, ".t3-tots", "bot-sends.json"); // same file as t3ctl's
+const sendKey = (id) => crypto.createHash("sha256").update(String(id)).digest("hex").slice(0, 16);
+const squash = (s) => String(s || "").toLowerCase().replace(/[^a-z0-9]/g, "");
+const botSlugOf = (title) => { const m = String(title || "").trim().match(BOT_TITLE); return m ? m[1].toLowerCase() : null; };
+function excludedProject(info, exclude = []) { // info: { title, slug, workspaceRoot } of the thread's project
+  if (!info) return false;
+  const names = [info.title, info.slug, String(info.workspaceRoot || "").replace(/[\\/]+$/, "").split(/[\\/]/).pop()].map(squash).filter(Boolean);
+  return exclude.some((x) => squash(x) && names.includes(squash(x)));
+}
+function humanReply(p, botSends = {}) { // -> the first message the user wrote in the thread after its opening prompt, or null
+  const users = ((p && p.messages) || []).filter((m) => m.role === "user").sort((a, b) => String(a.createdAt).localeCompare(String(b.createdAt)));
+  return users.slice(1).find((m) => m.createdBy !== "agent" && !botSends[sendKey(m.id)]) || null;
+}
+const settledNow = (t) => t.settledOverride === "settled" || (!!t.settledAt && t.settledOverride !== "unsettled");
+// autoSettleDecision -> null (not a bot thread) or { slug, settle, reason, takeover }. t: the shell thread; p: its projection;
+// runId: the run that just ended (null = the newest ended one); project: { title, slug, workspaceRoot }; exclude: project names never
+// settled; takenOver: when the user took it over; botSends: bot-sends.json
+function autoSettleDecision({ t, p, runId, project, exclude = [], takenOver, botSends }) {
+  const slug = botSlugOf(t.title); if (!slug) return null;
+  const no = (reason, takeover = false) => ({ slug, settle: false, reason, takeover });
+  if (slug === "cockpit") return no("Cockpit thread");
+  if (excludedProject(project, exclude)) return no(`project ${project.title || project.slug || project.workspaceRoot} is excluded (autosettle.json)`);
+  if (takenOver) return no(`the user took this thread over (${takenOver})`);
+  if (!p) return no("couldn't read the thread");
+  if (humanReply(p, botSends)) return no("the user replied in this thread; auto-settle is off for it from now on", true);
+  const ended = (p.runs || []).filter((r) => r.startedAt && END[r.status]).sort((a, b) => (a.ordinal || 0) - (b.ordinal || 0));
+  const run = (runId && (p.runs || []).find((r) => r.id === runId)) || (!runId && ended.at(-1)) || null;
+  if (!run) return no("no ended run found");
+  if (run.status !== "completed") return no(`the turn ended ${run.status}`);
+  const th = { ...(p.thread || {}), ...t };
+  if (t.pendingRuntimeRequest || (p.runtimeRequests || []).some((r) => r.status === "pending")) return no("a question or approval is open");
+  if (th.status === "waiting") return no("the thread is waiting");
+  if (th.activeRunId) return no("another turn is running");
+  if (th.status === "queued" || (p.runs || []).some((r) => r.status === "queued")) return no("a queued message is next");
+  if (th.archivedAt) return no("the thread is archived");
+  if (settledNow(th)) return no("already settled");
+  return { slug, settle: true, reason: "turn completed", takeover: false };
+}
+async function autoSettle(ep, t, prev, { dispatch = (payload) => wsRpc(ep, "orchestration.dispatchCommand", payload) } = {}) {
+  if (!prev || !isActive(prev) || !botSlugOf(t.title)) return; // only a bot thread's turn that we saw running
+  if (prev.activeRunId && prev.activeRunId === (t.activeRunId || null)) return; // same turn still going
+  if (!prev.activeRunId && isBusy(t)) return; // still starting
+  let p = null, failed = null;
+  for (let i = 0; i < 3; i++) { // the projection can trail the shell update by a moment
+    try { p = await threadSnap(ep, t.id); failed = null; } catch (err) { failed = err; }
+    const r = p && prev.activeRunId && (p.runs || []).find((x) => x.id === prev.activeRunId);
+    if (p && (!prev.activeRunId || (r && END[r.status]))) break; if (i < 2) await sleep(1500);
+  }
+  let now = t; // the newest shell row: a queued message may have started since this update
+  try { const r = await fetch(`${ep.base}/api/orchestration/shell`, { headers: ep.H, signal: AbortSignal.timeout(20000) }); if (r.ok) { const sh = await r.json(); for (const pr of sh.projects || []) noteProject(pr); now = (sh.threads || []).find((x) => x.id === t.id) || t; } } catch {}
+  const project = meta.projectInfo.get(now.projectId || t.projectId) || { title: meta.projects.get(now.projectId || t.projectId) || "" };
+  const d = autoSettleDecision({ t: now, p, runId: prev.activeRunId, project, exclude: excludedProjects(), takenOver: S.botTakeover[t.id], botSends: readJSON(BOT_SENDS, {}) || {} });
+  if (!d) return;
+  const what = `"${clean(now.title || t.title)}" (bot: ${d.slug})${prev.activeRunId ? ` run ${prev.activeRunId.slice(-12)}` : ""}`;
+  if (d.takeover) { S.botTakeover[t.id] = new Date().toISOString(); saveState(); }
+  if (!d.settle) { log(`auto-settle skipped ${what}: ${d.reason === "couldn't read the thread" && failed ? `${d.reason}: ${failed.message}` : d.reason}`); return; }
+  if (DRY) { log(`auto-settle (dry run, not settled) ${what}: ${d.reason}`); return; }
+  try { await dispatch({ type: "thread.settle", commandId: crypto.randomUUID(), threadId: t.id }); log(`auto-settled ${what}: ${d.reason}`); }
+  catch (err) { log(`auto-settle failed ${what}: ${trim(err.message, 200)}`); }
+}
 function countLate(t, late) { // a finish or cancel from the outage, before the catch-up window: counted once, never sent on its own
   if (S.finished[late.runId]) return;
   if (!filterDecision(C.filters, late.event, late.replyText).skip) for (const b of targetsFor(late)) noteMissed(b.st.missed, { title: clean(late.title), completedAt: late.completedAt });
@@ -1047,7 +1116,7 @@ async function catchUp(ep, threads, ctx) {
 }
 async function onItem(ep, v, full, ctx = {}) {
   if (v.kind === "snapshot") {
-    for (const p of v.snapshot.projects || []) meta.projects.set(p.id, p.title);
+    for (const p of v.snapshot.projects || []) noteProject(p);
     if (!full) return; // later snapshots are project-metadata refreshes with no threads
     const live = new Set();
     for (const t of v.snapshot.threads || []) { live.add(t.id); meta.threads.set(t.id, { title: t.title, projectId: t.projectId }); known.set(t.id, t.pendingRuntimeRequest ? t.pendingRuntimeRequest.id : null); }
@@ -1057,13 +1126,14 @@ async function onItem(ep, v, full, ctx = {}) {
     const watching = () => log(`watching ${live.size} threads (${[...runSeen.values()].filter(isActive).length} running); ${Object.values(S.sent).filter((s) => !s.skipped).length} open question(s) sent, ${Object.values(S.sent).filter((s) => s.skipped).length} older one(s) skipped; run ends on`);
     if (DRY) watching();
     else { pruneFinished(); saveState(); catchUpChain = catchUpChain.then(() => catchUp(ep, v.snapshot.threads, ctx)).then(watching).catch((err) => log("error:", err.message)); }
-  } else if (v.kind === "project.updated") meta.projects.set(v.project.id, v.project.title);
+  } else if (v.kind === "project.updated") noteProject(v.project);
   else if (v.kind === "thread.updated") {
     const t = v.thread; meta.threads.set(t.id, { title: t.title, projectId: t.projectId });
     if (v.location === "archive") { if (Object.values(S.sent).some((s) => s.threadId === t.id)) await reconcile(ep, t.id, { gone: "archived" }); known.delete(t.id); runSeen.delete(t.id); return; }
     const prevRun = noteRun(t);
     if (VERBOSE && prevRun && (prevRun.status !== t.status || prevRun.activeRunId !== (t.activeRunId || null))) log(`thread.updated "${clean(t.title)}" status ${prevRun.status} -> ${t.status}, run ${prevRun.activeRunId ? prevRun.activeRunId.slice(-12) : "-"} -> ${t.activeRunId ? t.activeRunId.slice(-12) : "-"}`);
     await checkFinish(ep, t, prevRun);
+    await autoSettle(ep, t, prevRun).catch((err) => log("auto-settle error:", err.message));
     const now = t.pendingRuntimeRequest ? t.pendingRuntimeRequest.id : null, before = known.has(t.id) ? known.get(t.id) : null; known.set(t.id, now);
     const tracked = Object.values(S.sent).filter((s) => s.threadId === t.id && !s.skipped).length;
     if (VERBOSE && (tracked || now !== before)) log(`thread.updated "${clean(t.title)}" pending ${before ? before.slice(-12) : "-"} -> ${now ? now.slice(-12) : "-"} (tracked ${tracked})`);
@@ -1077,7 +1147,7 @@ async function run() {
     const other = +(fs.existsSync(PID) && fs.readFileSync(PID, "utf8")); if (other && other !== process.pid && pidIsListener(other)) die("ALREADY_RUNNING", `another t3listen is running (pid ${other})`);
     fs.writeFileSync(PID, String(process.pid)); process.on("exit", () => { try { if (+fs.readFileSync(PID, "utf8") === process.pid) fs.unlinkSync(PID); } catch {} });
     S = readJSON(STATE, { sent: {} }); S.sent = S.sent || {}; S.finished = S.finished || {}; S.failRepeat = S.failRepeat || {}; S.missed = { ...newMissed(), ...S.missed };
-    S.pausedUntil = Math.min(+S.pausedUntil || 0, Date.now() + 864e5); S.bots = S.bots || {};
+    S.pausedUntil = Math.min(+S.pausedUntil || 0, Date.now() + 864e5); S.bots = S.bots || {}; S.botTakeover = S.botTakeover || {};
     for (const st of [S, ...Object.values(S.bots)]) if (st.sending) { st.missed = mergeMissed({ ...newMissed(), ...st.sending }, { ...newMissed(), ...st.missed }); delete st.sending; }
     for (const st of Object.values(S.bots)) st.pausedUntil = Math.min(+st.pausedUntil || 0, Date.now() + 864e5);
     for (const s of Object.values(S.sent)) { delete s.parked; delete s.e; delete s.retryLater; } for (const f2 of Object.values(S.finished)) { delete f2.parked; delete f2.retryLater; }
@@ -1403,5 +1473,5 @@ t3listen say [allow|deny <bot|main> --project p...]   which projects' threads ma
 t3listen say running on|off [--project p...] | say running default --project p...   must a thread be running to send? (machine default, or per project)
 t3listen preview-finish --thread id|title   print the run-end event for a thread's latest ended run (sends nothing)
 t3listen install [--approvals] | uninstall | status   start at login (macOS LaunchAgent, Windows logon task, Linux systemd --user)`;
-if (require.main !== module) module.exports = { skillsNote, afterTimeouts, MAX_TIMEOUTS, pidIsListener, mergeMissed, compileRouting, routeNames, eventGroup, EVENT_GROUPS, botText, stableNode, runEndBudget, RUN_ENDS_PER_MINUTE, cachedPresence, PRESENCE_CACHE_MS, rateLimitPause, RATE_LIMIT_PAUSE_MS, staleRunEnd, RUN_END_KEEP_MS, newMissed, noteMissed, missedEvent, CATCH_UP_MINUTES, readPresence, presentInT3, PRESENT_IDLE_SECONDS, presenceSettings, post, settleDelivery, keepForRetry, refillFromState, MAX_RETRY_QUEUE, pickThread, idLike, systemdUnit, localTime, approvalsLine, staleMinutes, RED, clean, cleanEvent, summary, requestInfo, endedAt, tickLastAlive, catchUpThreads, afterSnapshotListen, usageLimitFields, shellReadyToArm, canArmResume, compileFilters, filterSkip, filterDecision, filtersLine, catchUpSince, reliability, settingsLine, failureKey, repeatCheck, waveDelay, batchEvent, compileSay, sayLimiter, sayHandle, sayLines, SAY_LIMITS, SAY_TIMEOUTS, needsRunning, botWants, dropSayGrants, dropRunning };
+if (require.main !== module) module.exports = { autoSettleDecision, excludedProject, humanReply, botSlugOf, sendKey, BOT_TITLE, skillsNote, afterTimeouts, MAX_TIMEOUTS, pidIsListener, mergeMissed, compileRouting, routeNames, eventGroup, EVENT_GROUPS, botText, stableNode, runEndBudget, RUN_ENDS_PER_MINUTE, cachedPresence, PRESENCE_CACHE_MS, rateLimitPause, RATE_LIMIT_PAUSE_MS, staleRunEnd, RUN_END_KEEP_MS, newMissed, noteMissed, missedEvent, CATCH_UP_MINUTES, readPresence, presentInT3, PRESENT_IDLE_SECONDS, presenceSettings, post, settleDelivery, keepForRetry, refillFromState, MAX_RETRY_QUEUE, pickThread, idLike, systemdUnit, localTime, approvalsLine, staleMinutes, RED, clean, cleanEvent, summary, requestInfo, endedAt, tickLastAlive, catchUpThreads, afterSnapshotListen, usageLimitFields, shellReadyToArm, canArmResume, compileFilters, filterSkip, filterDecision, filtersLine, catchUpSince, reliability, settingsLine, failureKey, repeatCheck, waveDelay, batchEvent, compileSay, sayLimiter, sayHandle, sayLines, SAY_LIMITS, SAY_TIMEOUTS, needsRunning, botWants, dropSayGrants, dropRunning };
 else ({ run, setup, test, bots: botsCmd, bot: botCmd, subscribe: () => subscribeCmd(false), unsubscribe: () => subscribeCmd(true), say: sayCmd, "preview-finish": previewFinish, install: async () => install(), uninstall: async () => uninstall(), status: async () => status() }[cmd] || (async () => console.log(USAGE)))().catch((e) => { console.error("error:", e.message); process.exit(1); });

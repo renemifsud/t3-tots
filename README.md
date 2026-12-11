@@ -204,6 +204,14 @@ node t3listen say running off                      # the machine-wide default (o
 - In `listen.json` this is `"say": { "projects": { "<project id>": ["site", "main"] }, "maxChars": 2000, "perThreadPerMinute": 3, "perThreadPerHour": 20, "machinePerMinute": 10, "requireRunning": true, "running": { "<project id>": false } }`. `running` is optional. A change is picked up within a few seconds. `bot remove` also takes that bot out of `say`.
 - What it guards against: a key in a thread's command line, environment, output or log. It is not a wall against a hostile agent running as the same user, which can still read `listen.json` itself. Windows: not yet (no unix socket).
 
+### Bot threads: title suffix and auto-settle
+
+- `t3ctl new` ends a bot's thread title with ` [bot: <slug>]`. The slug is `--bot <slug>`, else the `bot-name` file in the tools folder, else the folder name: `t3-tots` gives `t3-tots`, `t3-<name>` gives `<name>`, `t3-cockpit` gives no suffix. An old `Grok: ` prefix is dropped. Without `--title` the title is the prompt's first line, cut near 60 characters.
+- When a turn in a `[bot: <slug>]` thread ends, t3listen settles the thread (`thread.settle`, never archive) only if the run completed, no question or approval is open, no turn runs or waits in the queue, and the thread is not archived or settled already. A failed, cancelled or interrupted turn, or a usage-limit stop, leaves it as it is.
+- Never for slug `cockpit`, or in a project listed in `autosettle.json` next to t3listen: `{ "excludeProjects": ["<project title, slug or folder name>"] }`. Case, `-`, `_` and spaces are ignored. The file is read at each turn end, so a change needs no restart.
+- Your reply takes the thread over: t3listen stops settling it for good (`botTakeover` in `listen-state.json`). Your reply is a user message after the opening prompt that T3 marks `createdBy` other than `agent` and that t3ctl did not send. T3 marks MCP sends `agent`. It marks t3ctl's sends `user`, as it marks yours, so t3ctl writes the id of each message it sends to `~/.t3-tots/bot-sends.json` (one file for every tools folder of that computer user). A bot's t3ctl send from another computer is not in that file, so it counts as a reply.
+- `listen.log` gets one line for each settle and each skip, with the reason.
+
 ## T3's own MCP (optional)
 
 T3 Code has its own MCP server, and T3 Tots can use it next to the local tools. Say "connect T3 MCP" to the bot, then in T3 Code press Ctrl/Cmd+K, choose **Use T3 Code in another app (MCP)** and pick Grok Bot.
@@ -213,6 +221,7 @@ T3 Code has its own MCP server, and T3 Tots can use it next to the local tools. 
 - **One action, one route.** The local tools take over only when it is certain nothing was sent. After a timeout the bot looks first and never repeats a change another way while unsure.
 - **When T3 refuses** a change because of the access level you gave the bot, it tells you why and offers four choices: local tools this once, always local tools on that computer, stop, or how to raise its level. It never works around a refusal on its own, also not while you are away.
 - After starting a thread through MCP the bot runs `t3ctl record --started <id>`, so the thread counts as yours in "what's waiting" and digests.
+- A thread a bot starts ends its title with ` [bot: <slug>]`, for example `Fix nginx config [bot: goku]`. See [Bot threads](#bot-threads-title-suffix-and-auto-settle).
 - T3 Connect limits how many computers a plan links; any it can't link keep using the local tools. A sign-in lasts 30 days.
 
 The backup and setup rules are in [t3-routes](skills/t3-routes/SKILL.md). The bot reads it only when a connector call fails or is refused.

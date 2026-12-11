@@ -86,7 +86,7 @@ async function startFake(given = {}) {
 
   let child = null, out = "";
   const f = {
-    dir, posts, commands, threads, projections,
+    dir, posts, commands, threads, projections, projects,
     get out() { return out; },
     get hits() { return hits; },
     addHook, hookUrl: () => `http://127.0.0.1:${hook.address().port}/hook`, t3Home: path.join(dir, "t3"),
